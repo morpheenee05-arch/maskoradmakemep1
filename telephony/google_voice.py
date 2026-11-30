@@ -1707,13 +1707,21 @@ class PhoneClient:
                         )
                     return False
 
-            # Signer already confirmed the dialer. Reloading with driver.get()
-            # here is what produced the ~30s stall: Selenium waits out the
-            # previous (still in-flight) page-load timeout, then loads again.
+            # Signer already confirmed the dialer. Right after a fresh
+            # sign-in Voice often reloads its SPA once more (the dialer
+            # elements vanish for seconds while the page re-paints), so a
+            # short poll here was declaring a healthy login "no_dialer".
+            # Give it a generous grace and re-navigate once if the
+            # post-login redirect chain stalled. Re-navigating blindly with
+            # driver.get() is what produced the ~30s stall before: Selenium
+            # waits out the previous (still in-flight) page-load timeout —
+            # hence the short timeout around the one nudge.
             if not self._check_if_logged_in():
-                deadline = time.time() + 8.0
+                budget = float(getattr(config, "GV_POSTLOGIN_DIALER_SEC", 30.0))
+                deadline = time.time() + budget
                 dialer_up = False
                 browser_died = False
+                nudged = False
                 while time.time() < deadline:
                     if self.driver is None:
                         browser_died = True
@@ -1721,14 +1729,40 @@ class PhoneClient:
                     if self._check_if_logged_in():
                         dialer_up = True
                         break
-                    time.sleep(0.3)
+                    if not nudged and time.time() > deadline - budget + 10.0:
+                        nudged = True
+                        try:
+                            stuck_url = (self.driver.current_url or "")[:120]
+                        except Exception:
+                            stuck_url = "?"
+                        logger.info(
+                            f"Worker {self.worker_id}: post-login dialer "
+                            f"not up yet — re-navigating (url={stuck_url})"
+                        )
+                        try:
+                            self.driver.set_page_load_timeout(6)
+                            try:
+                                self.driver.get(gv_login.DIALER_URL)
+                            except Exception:
+                                pass
+                        finally:
+                            try:
+                                self.driver.set_page_load_timeout(25)
+                            except Exception:
+                                pass
+                    time.sleep(0.5)
                 if not dialer_up:
+                    try:
+                        stuck_url = (self.driver.current_url or "")[:120]
+                    except Exception:
+                        stuck_url = "?"
                     self.login_state = "needs_login"
                     self.login_outcome = "no_dialer"
                     self.login_detail = (
                         "browser died right after sign-in"
                         if browser_died else
-                        "signed in, but the dialer never rendered"
+                        f"signed in, but the dialer never rendered "
+                        f"(stuck at {stuck_url})"
                     )
                     logger.warning(
                         f"Worker {self.worker_id}: signed in as {email} but the dialer "
