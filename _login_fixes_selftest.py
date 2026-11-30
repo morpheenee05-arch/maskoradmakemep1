@@ -476,6 +476,11 @@ def test_passkey_enrollment_skips_not_now():
 
 def test_voice_ban_page_detection():
     from telephony import gv_login
+    import config as _cfg
+
+    # Ban detection is disabled by default (operator checks bans manually) —
+    # enable it just for these assertions.
+    _cfg.BAN_DETECTION_ENABLED = True
 
     ban_url = "https://support.google.com/accounts/answer/40039?p=grandcentral"
     assert gv_login.is_voice_ban_page(ban_url, "")

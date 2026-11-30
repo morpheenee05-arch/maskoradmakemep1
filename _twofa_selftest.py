@@ -75,12 +75,28 @@ if entries:
     e = entries[0]
     check("format 1: email", e["email"] == "itdigging050@gmail.com")
     check("format 1: password verbatim", e["password"] == "wudnur-qeghef-6Nendo")
+    # 8 base32 groups (32 chars) are a spaced TOTP seed, not backup codes —
+    # Google's own backup codes are 8-digit only.
     check(
-        "format 1: 8 backup-code groups",
-        e["backup_codes"] == ["5lpg", "ul5m", "beax", "bjcy", "fhzz", "hj7h", "6lts", "bfge"],
+        "format 1: 8 groups = TOTP seed",
+        e["totp_seed"] == "5LPGUL5MBEAXBJCYFHZZHJ7H6LTSBFGE",
     )
-    check("format 1: no totp seed (phone ignored)", e["totp_seed"] is None)
+    check("format 1: no backup codes", e["backup_codes"] == [])
     check("format 1: no recovery", e["recovery_email"] is None)
+
+entries, errors = parse_credentials(
+    "eryipnbvxsasdgjkiyrwasdyn636@gmail.com pyshir-zorsYb-8cuxdu "
+    "23k4 3tdd dsyo qen2 nzt4 hcfk oidn 4bvz (650) 395-8741"
+)
+check("seller format: one entry, no errors", len(entries) == 1 and not errors)
+if entries:
+    e = entries[0]
+    check(
+        "seller format: spaced seed",
+        e["totp_seed"] == "23K43TDDDSYOQEN2NZT4HCFKOIDN4BVZ",
+    )
+    check("seller format: seed usable", totp.valid(e["totp_seed"]))
+    check("seller format: no backup codes", e["backup_codes"] == [])
 
 entries, errors = parse_credentials(
     "yoliem1974@gmail.com\n"

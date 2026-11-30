@@ -24,6 +24,8 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 # A backup-code group: either Google's own 8-digit codes or the 4-char
 # groups account sellers hand out (often app-password style, 4+4 pairs).
 _BACKUP_CODE_RE = re.compile(r"^(?:[A-Za-z0-9]{4}|\d{8})$")
+# One group of a space-separated TOTP seed (base32 alphabet only).
+_B32_GROUP_RE = re.compile(r"^[A-Za-z2-7]{4}$")
 
 
 def mask(password: Optional[str]) -> str:
@@ -78,6 +80,7 @@ def parse_credentials(text: str) -> Tuple[List[dict], List[str]]:
         user@gmail.com password (https://t.me/note) recovery@gmail.com (415) 493-8486
         user@gmail.com password 5lpg ul5m beax bjcy (650) 735-1754
         user@gmail.com password (415) 879-8182 https://2fa.live/tok/<seed>
+        user@gmail.com password 23k4 3tdd dsyo qen2 nzt4 hcfk oidn 4bvz (650) 395-8741
         w3 user@gmail.com password recovery@gmail.com
         agent-01/w3 user@gmail.com:password
 
@@ -154,8 +157,30 @@ def parse_credentials(text: str) -> Tuple[List[dict], List[str]]:
         recovery_email = None
         totp_seed = None
         code_candidates: List[str] = []
+        b32_run: List[str] = []
+
+        def _flush_b32_run() -> None:
+            nonlocal totp_seed
+            # A run of base32 4-char groups is a TOTP seed written the way
+            # account sellers format it ("23k4 3tdd dsyo qen2 nzt4 hcfk oidn
+            # 4bvz"). Five or more groups (20+ chars) is unambiguous —
+            # Google's own backup codes are 8-digit and app-password style
+            # quads come in 4, so those stay backup codes.
+            if totp_seed is None and len(b32_run) >= 5:
+                seed = totp.normalize_seed("".join(b32_run))
+                if seed and totp.valid(seed):
+                    totp_seed = seed
+                    b32_run.clear()
+                    return
+            code_candidates.extend(b32_run)
+            b32_run.clear()
+
         for t in rest:
             cand = t.strip().strip(",;")
+            if _B32_GROUP_RE.match(cand):
+                b32_run.append(cand)
+                continue
+            _flush_b32_run()
             if recovery_email is None and _EMAIL_RE.match(cand):
                 recovery_email = cand
                 continue
@@ -166,6 +191,7 @@ def parse_credentials(text: str) -> Tuple[List[dict], List[str]]:
                     continue
             if _BACKUP_CODE_RE.match(cand):
                 code_candidates.append(cand)
+        _flush_b32_run()
         # A lone 4-char word is usually a note, not a code — sellers hand out
         # whole sets. Google's own 8-digit codes are kept even when single.
         backup_codes = [

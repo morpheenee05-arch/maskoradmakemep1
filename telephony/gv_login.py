@@ -236,6 +236,12 @@ WRONG_CODE_TEXTS = (
     "код введен неверно",
     "неверный. повторите попытку",
 )
+# Google locked the 2FA step after too many wrong codes — retrying is
+# pointless, the account needs a rest or a manual sign-in.
+TOO_MANY_ATTEMPTS_TEXTS = (
+    "too many failed attempts",
+    "слишком много неудачных попыток",
+)
 # "Google prompt / check your phone" screens — Try another way leads to the
 # method picker. Never matched on the recovery picker (handled separately).
 TWO_FA_PROMPT_MARKERS = (
@@ -1193,6 +1199,17 @@ class GoogleSignIn:
         """
         if not totp_seed and not backup_codes:
             return "no"
+
+        # 0. Google locked the step after too many wrong codes — stop now
+        # instead of burning more attempts into the same wall.
+        text = self.page_text()
+        if any(m in text for m in TOO_MANY_ATTEMPTS_TEXTS):
+            fa["terminal"] = (
+                CHALLENGE_REQUIRED,
+                "Google locked 2FA (too many failed attempts) — "
+                "sign in by hand once or let the account rest",
+            )
+            return "terminal"
 
         # 1. Authenticator code input on screen.
         if totp_seed:
