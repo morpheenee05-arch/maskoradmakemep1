@@ -409,27 +409,19 @@ SAMPLES_PER_FRAME = 960          # 20 ms @ 48 kHz
 FRAME_BYTES = SAMPLES_PER_FRAME * 4  # float32
 
 
-# One dedicated asyncio loop for ALL media sessions on this agent, on its
-# own thread. RTP pacing (the 20 ms recv cadence) is real-time work: on the
-# agent's main loop — which also runs SIP signaling, STT, DTMF and Chrome
-# bookkeeping for 8 workers — recv() was getting starved to single-digit
-# packets/s while inbound (thread-driven) kept flowing, and the callee heard
-# broken or no audio. A dedicated loop keeps the sender at 50 packets/s
-# regardless of what the main loop is doing.
-_media_loop: Optional[asyncio.AbstractEventLoop] = None
-_media_loop_lock = threading.Lock()
-
-
-def _get_media_loop() -> asyncio.AbstractEventLoop:
-    global _media_loop
-    with _media_loop_lock:
-        if _media_loop is None:
-            loop = asyncio.new_event_loop()
-            threading.Thread(
-                target=loop.run_forever, daemon=True, name="sip-media-loop"
-            ).start()
-            _media_loop = loop
-        return _media_loop
+# Each media session gets its own asyncio loop on its own thread. RTP
+# pacing + opus encode + SRTP encrypt + inbound decode are CPU work on the
+# loop thread, so one shared loop saturated at ~30-38 pkts/s per call with
+# 8 workers (target 50/s) and the callee heard stretched, choppy audio.
+# Per-session loops let the OS spread encoding across CPU cores. The agent's
+# main loop — SIP signaling, STT, DTMF, Chrome bookkeeping — never touches
+# real-time media at all.
+def _new_media_loop() -> asyncio.AbstractEventLoop:
+    loop = asyncio.new_event_loop()
+    threading.Thread(
+        target=loop.run_forever, daemon=True, name="sip-media-loop"
+    ).start()
+    return loop
 
 
 class AiortcMissingError(RuntimeError):
@@ -550,7 +542,7 @@ class SipMediaSession:
             self._main_loop = asyncio.get_running_loop()
         except RuntimeError:
             self._main_loop = None
-        self._media_loop = _get_media_loop()
+        self._media_loop = _new_media_loop()
         self.on_audio = on_audio
         self.on_state = self._forward(on_state)
         # RFC 4733 DTMF: callback(key: str) fired on telephone-event packets.
@@ -900,7 +892,15 @@ class SipMediaSession:
 
     async def close(self):
         self._closed = True
-        return await self._call_media(self._close())
+        try:
+            return await self._call_media(self._close())
+        finally:
+            # Free the per-session media thread — the loop has nothing left
+            # to run once the peer connection is closed.
+            try:
+                self._media_loop.call_soon_threadsafe(self._media_loop.stop)
+            except Exception:
+                pass
 
     async def _close(self):
         if self._recv_task:
