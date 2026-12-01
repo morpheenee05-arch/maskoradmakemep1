@@ -86,3 +86,4 @@ tools/gv_probe_out/
 
 # local capture dumps (contain live session cookies)
 tools/our_test/
+.test_venv/

@@ -23,6 +23,7 @@ reliable on those calls (see _patch_chrome_codec_table).
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from fractions import Fraction
 from typing import Callable, Optional
@@ -190,13 +191,13 @@ def _patch_dtls_wire_dump():
 
         async def send_dump(self, data: bytes) -> None:
             if _is_dtls(data) and _allow(self):
-                logger.info(f"sip dtls-wire {_describe_dtls('tx', data)}")
+                logger.debug(f"sip dtls-wire {_describe_dtls('tx', data)}")
             return await orig_send(self, data)
 
         async def recv_dump(self) -> bytes:
             data = await orig_recv(self)
             if _is_dtls(data) and _allow(self):
-                logger.info(f"sip dtls-wire {_describe_dtls('rx', data)}")
+                logger.debug(f"sip dtls-wire {_describe_dtls('rx', data)}")
             return data
 
         send_dump._dtls_dump = True
@@ -408,6 +409,29 @@ SAMPLES_PER_FRAME = 960          # 20 ms @ 48 kHz
 FRAME_BYTES = SAMPLES_PER_FRAME * 4  # float32
 
 
+# One dedicated asyncio loop for ALL media sessions on this agent, on its
+# own thread. RTP pacing (the 20 ms recv cadence) is real-time work: on the
+# agent's main loop — which also runs SIP signaling, STT, DTMF and Chrome
+# bookkeeping for 8 workers — recv() was getting starved to single-digit
+# packets/s while inbound (thread-driven) kept flowing, and the callee heard
+# broken or no audio. A dedicated loop keeps the sender at 50 packets/s
+# regardless of what the main loop is doing.
+_media_loop: Optional[asyncio.AbstractEventLoop] = None
+_media_loop_lock = threading.Lock()
+
+
+def _get_media_loop() -> asyncio.AbstractEventLoop:
+    global _media_loop
+    with _media_loop_lock:
+        if _media_loop is None:
+            loop = asyncio.new_event_loop()
+            threading.Thread(
+                target=loop.run_forever, daemon=True, name="sip-media-loop"
+            ).start()
+            _media_loop = loop
+        return _media_loop
+
+
 class AiortcMissingError(RuntimeError):
     def __init__(self):
         super().__init__(
@@ -507,7 +531,14 @@ if _HAS_AIORTC:
 
 
 class SipMediaSession:
-    """One call's WebRTC media leg (offer/answer + opus audio both ways)."""
+    """One call's WebRTC media leg (offer/answer + opus audio both ways).
+
+    The peer connection lives on the dedicated media loop (see
+    _get_media_loop). Public async methods (create_offer / accept_answer /
+    close) can be awaited from any other loop; callbacks (on_audio /
+    on_state / on_dtmf / on_frame_sent) are forwarded to the caller's loop
+    via call_soon_threadsafe, so consumers never notice the split.
+    """
 
     def __init__(self,
                  on_audio: Optional[Callable[[bytes], None]] = None,
@@ -515,14 +546,70 @@ class SipMediaSession:
                  ice_servers: Optional[list] = None):
         if not _HAS_AIORTC:
             raise AiortcMissingError()
+        try:
+            self._main_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._main_loop = None
+        self._media_loop = _get_media_loop()
         self.on_audio = on_audio
-        self.on_state = on_state
+        self.on_state = self._forward(on_state)
         # RFC 4733 DTMF: callback(key: str) fired on telephone-event packets.
         self.on_dtmf: Optional[Callable[[str], None]] = None
         self._te_payload_type: Optional[int] = None  # from the answer SDP
         self._te_last_press = None                   # dedupe one press
         self._te_transport = None
         self._rtp_wrapped = False
+        self._closed = False
+        self.state = "new"
+        # Live RTP accounting for the P-RTP-Stat header of our 200 OK to BYE.
+        self._in_pk = 0
+        self._connected_at: Optional[float] = None
+        asyncio.run_coroutine_threadsafe(
+            self._init_pc(ice_servers), self._media_loop
+        ).result(timeout=10)
+
+    # ── cross-loop plumbing ──
+
+    def _forward(self, cb):
+        """Fire a callback on the caller's loop, not the media loop."""
+        if cb is None or self._main_loop is None:
+            return cb
+        main = self._main_loop
+
+        def _wrapped(*args):
+            try:
+                main.call_soon_threadsafe(cb, *args)
+            except RuntimeError:
+                pass  # caller's loop already closed
+
+        return _wrapped
+
+    def _call_media(self, coro):
+        """Await a media-loop coroutine from the caller's loop."""
+        return asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(coro, self._media_loop)
+        )
+
+    @property
+    def on_audio(self):
+        return self._on_audio_cb
+
+    @on_audio.setter
+    def on_audio(self, cb):
+        self._on_audio_cb = cb
+        self._on_audio_fwd = self._forward(cb)
+
+    @property
+    def on_dtmf(self):
+        return self._on_dtmf_cb
+
+    @on_dtmf.setter
+    def on_dtmf(self, cb):
+        self._on_dtmf_cb = cb
+        self._on_dtmf_fwd = self._forward(cb)
+
+    async def _init_pc(self, ice_servers):
+        """Build the peer connection — runs ON the media loop."""
         if ice_servers is None:
             ice_servers = [
                 RTCIceServer(urls=[u.strip()])
@@ -532,11 +619,6 @@ class SipMediaSession:
         self.pc = RTCPeerConnection(configuration=config)
         self._out_track = _PcmQueueTrack()
         self._recv_task: Optional[asyncio.Task] = None
-        self._closed = False
-        self.state = "new"
-        # Live RTP accounting for the P-RTP-Stat header of our 200 OK to BYE.
-        self._in_pk = 0
-        self._connected_at: Optional[float] = None
 
         self.pc.addTransceiver(self._out_track, direction="sendrecv")
         self._transceiver = self.pc.getTransceivers()[0]
@@ -567,6 +649,9 @@ class SipMediaSession:
     # ── SDP ──
 
     async def create_offer(self) -> str:
+        return await self._call_media(self._create_offer())
+
+    async def _create_offer(self) -> str:
         offer = await self.pc.createOffer()
         await self.pc.setLocalDescription(offer)
         self._wrap_rtp_intercept()
@@ -638,7 +723,7 @@ class SipMediaSession:
         logger.info(
             f"sip media: telephone-event DTMF '{key}' "
             f"(end={end} volume={volume} duration={duration})")
-        cb = self.on_dtmf
+        cb = self._on_dtmf_fwd
         if cb is not None:
             try:
                 cb(key)
@@ -646,6 +731,9 @@ class SipMediaSession:
                 pass
 
     async def accept_answer(self, sdp: str):
+        return await self._call_media(self._accept_answer(sdp))
+
+    async def _accept_answer(self, sdp: str):
         if self.pc.signalingState != "have-local-offer":
             # A second SDP (200 OK after a reliable 183) must be identical —
             # already applied; ignore.
@@ -710,14 +798,15 @@ class SipMediaSession:
 
     def push_pcm(self, pcm: bytes):
         if not self._closed:
-            self._out_track.push(pcm)
+            # The queue lives on the media loop — hop over, keep ordering.
+            self._media_loop.call_soon_threadsafe(self._out_track.push, pcm)
 
     def flush_playback(self):
-        self._out_track.flush()
+        self._media_loop.call_soon_threadsafe(self._out_track.flush)
 
     def set_on_frame_sent(self, cb: Optional[Callable[[bytes], None]]):
         """Tap float32 48kHz frames at the moment they go on the wire."""
-        self._out_track.on_frame_sent = cb
+        self._out_track.on_frame_sent = self._forward(cb)
 
     # ── audio in ──
 
@@ -783,9 +872,9 @@ class SipMediaSession:
                 if rate != SAMPLE_RATE:
                     from audio.engine import resample
                     arr = resample(arr, rate, SAMPLE_RATE)
-                if self.on_audio is not None:
+                if self._on_audio_fwd is not None:
                     try:
-                        self.on_audio(arr.tobytes())
+                        self._on_audio_fwd(arr.tobytes())
                     except Exception:
                         pass
         except asyncio.CancelledError:
@@ -811,6 +900,9 @@ class SipMediaSession:
 
     async def close(self):
         self._closed = True
+        return await self._call_media(self._close())
+
+    async def _close(self):
         if self._recv_task:
             self._recv_task.cancel()
             try:
@@ -832,6 +924,16 @@ class SipMediaSession:
             logger.info(
                 f"sip media stats: OUT {out_pk} pkts/{out_b // 1024}KB · "
                 f"IN {in_pk} pkts/{in_b // 1024}KB"
+            )
+        except Exception:
+            pass
+        try:
+            ps = self._out_track.packets_sent
+            dur = (time.time() - self._connected_at) if self._connected_at else 0.0
+            rate = ps / dur if dur > 1 else 0.0
+            logger.info(
+                f"sip media sender: {ps} frames over {dur:.0f}s "
+                f"(~{rate:.0f}/s, target 50/s)"
             )
         except Exception:
             pass
