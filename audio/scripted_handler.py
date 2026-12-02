@@ -245,6 +245,13 @@ class ScriptedCallHandler:
         self._stt_interim_count = 0
         self._stt_final_count = 0
         self._stt_last_reconnect_log_attempt = -1
+        # Silent-socket watchdog state: Deepgram answers a live socket with
+        # Metadata immediately and with Results as speech arrives. A socket
+        # that takes our audio but never replies (half-open after a network
+        # flap) used to sit there for the whole call — zero transcripts,
+        # voicemail undetectable, calls burning to the 120s timeout.
+        self._last_stt_msg_at = 0.0
+        self._stt_sent_since_connect = 0
         self._tts_cache: dict[str, bytes] = {}      # Raw PCM from disk (INT16 24kHz)
         self._ready_audio: dict[str, bytes] = {}     # Pre-resampled float32 at output rate
         self._prepared = False
@@ -931,6 +938,8 @@ class ScriptedCallHandler:
         self._stt_connected = True
         self._stt_connect_failures = 0
         self._stt_last_reconnect_log_attempt = -1
+        self._last_stt_msg_at = time.time()
+        self._stt_sent_since_connect = 0
 
         if self._stt_recv_task and not self._stt_recv_task.done():
             self._stt_recv_task.cancel()
@@ -986,7 +995,9 @@ class ScriptedCallHandler:
             if self._stt_connected and self._stt_ws is not None:
                 await asyncio.sleep(0.5)
                 continue
-            backoff = min(6.0, 0.5 * (2 ** min(self._stt_connect_failures, 4))) + random.uniform(0.0, 0.3)
+            # Deeper backoff with a higher ceiling: 826 failed reconnects in a
+            # storm hammer Deepgram and make the outage self-sustaining.
+            backoff = min(15.0, 0.5 * (2 ** min(self._stt_connect_failures, 5))) + random.uniform(0.0, 0.5)
             if self._stt_connect_failures > 0:
                 await asyncio.sleep(backoff)
             await self._connect_stt_once()
@@ -1028,8 +1039,24 @@ class ScriptedCallHandler:
                 # keep-alive heartbeats are intentional and must never trip it.
                 if self._call_active:
                     self._stt_send_count += 1
+                self._stt_sent_since_connect += 1
                 if self._stt_send_count and self._stt_send_count % 500 == 0:
                     logger.debug(f"STT: {self._stt_send_count} packets sent")
+                # Silent-socket watchdog: a socket that has taken 50+ packets
+                # (~1s of audio) but produced NO message for 25s is dead in
+                # practice — Deepgram always answers a live socket. Force a
+                # reconnect instead of letting the call burn to timeout with
+                # zero transcripts (the "26 timeouts" agent had exactly this).
+                if (
+                    self._call_active
+                    and self._stt_sent_since_connect > 50
+                    and time.time() - self._last_stt_msg_at > 25
+                ):
+                    logger.warning(
+                        "STT socket silent 25s mid-call (audio sent, zero "
+                        "replies) — forcing reconnect"
+                    )
+                    await self._mark_stt_disconnected("socket silent mid-call", ws)
             except Exception as e:
                 logger.debug(f"STT send error: {type(e).__name__}: {e}")
                 await self._mark_stt_disconnected(f"send failure ({type(e).__name__})", ws)
@@ -1040,6 +1067,7 @@ class ScriptedCallHandler:
             async for msg in ws:
                 if not self._listening or ws is not self._stt_ws:
                     break
+                self._last_stt_msg_at = time.time()
                 if isinstance(msg, str):
                     try:
                         data = json.loads(msg)
