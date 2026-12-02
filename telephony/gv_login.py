@@ -58,13 +58,15 @@ DISABLED = "disabled"
 TIMEOUT = "timeout"
 NO_FORM = "no_form"
 NO_DIALER = "no_dialer"
+NO_VOICE = "no_voice"  # account signed in but Voice is not provisioned on it
 ACCOUNT_CHOOSER = "account_chooser"  # saved-account picker — wipe cookies, don't click
 ERROR = "error"
 
 # Outcomes where retrying with the same credentials is pointless or harmful:
 # repeating a wrong password is how an account gets locked.
 FATAL_OUTCOMES = frozenset(
-    {BAD_PASSWORD, UNKNOWN_EMAIL, CHALLENGE_REQUIRED, CAPTCHA, RATE_LIMITED, DISABLED}
+    {BAD_PASSWORD, UNKNOWN_EMAIL, CHALLENGE_REQUIRED, CAPTCHA, RATE_LIMITED,
+     DISABLED, NO_VOICE}
 )
 
 # Kept in sync with PhoneClient.LOGIN_UI_SELECTORS; duplicated to avoid a

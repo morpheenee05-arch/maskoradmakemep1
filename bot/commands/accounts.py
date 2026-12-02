@@ -46,6 +46,7 @@ _OUTCOME_HINT = {
     "rate_limited": "Google is throttling — wait before retrying",
     "disabled": "account disabled by Google",
     "no_dialer": "signed in, but Voice did not open",
+    "no_voice": "no Google Voice number on this account — provision or drop it",
     "no_form": "sign-in page did not appear",
     "timeout": "sign-in timed out",
     "no_browser": "browser is down — it is being restarted",

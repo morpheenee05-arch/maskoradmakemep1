@@ -1756,9 +1756,21 @@ class PhoneClient:
                         stuck_url = (self.driver.current_url or "")[:120]
                     except Exception:
                         stuck_url = "?"
+                    # Accounts without Google Voice provisioned get bounced to
+                    # the workspace product page after sign-in — the dialer
+                    # can never render there. That's terminal for the account,
+                    # not a retry-worthy fluke.
+                    no_voice = any(
+                        m in stuck_url for m in gv_login.WORKSPACE_VOICE_MARKERS
+                    )
                     self.login_state = "needs_login"
-                    self.login_outcome = "no_dialer"
+                    self.login_outcome = (
+                        gv_login.NO_VOICE if no_voice else "no_dialer"
+                    )
                     self.login_detail = (
+                        "signed in, but this account has no Google Voice "
+                        "service (bounced to the workspace product page)"
+                        if no_voice else
                         "browser died right after sign-in"
                         if browser_died else
                         f"signed in, but the dialer never rendered "

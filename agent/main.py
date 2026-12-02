@@ -1102,6 +1102,19 @@ async def _publish_p1_recordings(bus, job_id, run_id, aid, phone, result, record
         path = recordings.get("call") or recordings.get("remote") or recordings.get("local")
         if not path:
             return
+        try:
+            size = Path(path).stat().st_size
+        except OSError:
+            size = 0
+        # Header-only recording (call ended before any audio flowed — an
+        # instant hangup). Useless in Telegram as a 1KB 0:00 clip; skip it
+        # unless the result is hot — then even an empty file is evidence.
+        if size < 30_000 and result not in ("1", "2"):
+            logger.info(
+                f"[job {job_id}] p1 recording EMPTY ({size}B, {result}) — "
+                f"not sending: {Path(path).name}"
+            )
+            return
         b64 = read_recording_b64(Path(path))
         if not b64:
             await bus.publish_result({
