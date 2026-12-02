@@ -908,7 +908,9 @@ class ScriptedCallHandler:
                 ping_timeout=None,
                 close_timeout=5,
                 max_size=2**20,
-                open_timeout=12,
+                # TLS handshake needs loop time; on a loaded agent 12s was
+                # regularly exceeded (connect storms -> DG kill -> no STT).
+                open_timeout=25,
             )
         except Exception as e:
             reason = looks_like_auth_error(e)
