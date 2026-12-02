@@ -156,7 +156,27 @@ class SipPhoneClient:
             # to the agent IP silently.
             proxy = proxy_for_worker(self.worker_id)
             self._proxy_url = proxy
-            creds = await asyncio.to_thread(self._mint_creds)
+            try:
+                creds = await asyncio.to_thread(self._mint_creds)
+            except Exception as e:
+                if "HTTP 401" in str(e):
+                    # Google rejected the account's cookies — the Chrome
+                    # session behind this slot is dead server-side. Flip the
+                    # worker to unauthenticated so the pool parks this slot
+                    # instead of burning numbers, and the watchdog signs it
+                    # back in with the stored credentials.
+                    w = getattr(self, "_chrome_worker", None)
+                    if w is not None:
+                        w.is_authenticated = False
+                        # Let the watchdog's login retry actually pick this
+                        # worker up — the attempt cap counts past sign-ins.
+                        w.autologin_attempts = 0
+                    logger.warning(
+                        f"sip {self._tag}: credential mint rejected (401) — "
+                        f"account session is dead, parking the slot for "
+                        f"re-login"
+                    )
+                raise
             phone = GVWebPhone(creds, on_event=self._on_sip_event, proxy=proxy)
             await asyncio.wait_for(phone.connect(), timeout=20)
             try:

@@ -175,10 +175,23 @@ class SipPool:
             if w is not None and (
                 w.driver is None or not getattr(w, "is_authenticated", False)
             ):
-                # The account's Chrome died (OOM/restart) — its slots can't
-                # mint fresh SIP credentials, so parking the slot beats
-                # burning numbers as 'failed'. The slot rejoins on the next
-                # campaign once the watchdog has revived the browser.
+                # The account's Chrome died (OOM/restart) or its cookies were
+                # rejected (mint 401) — its slots can't mint fresh SIP
+                # credentials, so parking the slot beats burning numbers as
+                # 'failed'. The slot rejoins once the watchdog re-signs the
+                # account. Sync the pool state to needs_login so
+                # retry_pending_logins actually picks it up.
+                try:
+                    states = getattr(self._chrome, "_worker_states", None)
+                    st = states.get(w.worker_id) if states else None
+                    if st is not None and st.get("state") != "needs_login":
+                        st["state"] = "needs_login"
+                        st["authenticated"] = False
+                        sync = getattr(self._chrome, "_sync_worker_to_dashboard", None)
+                        if sync is not None:
+                            sync(w.worker_id)
+                except Exception:
+                    pass
                 logger.warning(
                     f"sip {getattr(client, '_tag', '?')}: account's Chrome "
                     f"is not live — parking this slot for the rest of the run"
