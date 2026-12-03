@@ -214,6 +214,9 @@ class Dialog:
     remote_target: str = ""                  # Contact from 1xx/2xx
     route_set: list = field(default_factory=list)   # reversed Record-Route
     rseq_seen: int = 0
+    # rseq -> "pending"/"done"/"failed": one PRACK per RSeq, re-PRACK only on
+    # transport failure — retransmitted 183s must not inflate the dialog CSeq.
+    pracked: dict = field(default_factory=dict)
     session_expires: int = 0
     refresher_uac: bool = False
     answered: bool = False
@@ -668,15 +671,24 @@ class GVWebPhone:
             return
         if msg.status_code in (180, 183):
             self._update_dialog_from_response(d, msg)
-            if (msg.header("Require") or "").lower() == "100rel":
-                # PRACK waits for its 200 OK — must run as a task, otherwise
-                # the reader loop blocks here and can never read that very
-                # response (self-deadlock until the timeout).
-                asyncio.create_task(self._send_prack(d, msg))
             try:
                 rseq = int(msg.header("RSeq") or 0)
             except ValueError:
                 rseq = 0
+            if (msg.header("Require") or "").lower() == "100rel":
+                # PRACK only ONCE per RSeq. Retransmitted 183s used to spawn
+                # a fresh PRACK each time, inflating the dialog CSeq to 7-8
+                # per call (the Chrome capture has 2-3) — a plausible reason
+                # the SBC fails to match our ACK (cseq=1) to the INVITE
+                # transaction and tears the call down at ~52s with
+                # "ACK not received".
+                done = d.pracked.get(rseq)
+                if done in (None, "failed"):
+                    d.pracked[rseq] = "pending"
+                    # PRACK waits for its 200 OK — must run as a task,
+                    # otherwise the reader loop blocks here and can never
+                    # read that very response (self-deadlock until timeout).
+                    asyncio.create_task(self._send_prack(d, msg))
             if msg.status_code == 183 and msg.body:
                 if rseq > d.rseq_seen:
                     d.rseq_seen = rseq
@@ -809,6 +821,10 @@ class GVWebPhone:
 
     async def _send_prack(self, d: Dialog, prov: SipMessage):
         rseq = prov.header("RSeq") or "0"
+        try:
+            rseq_int = int(rseq)
+        except ValueError:
+            rseq_int = -1
         cseq_hdr = prov.header("CSeq") or ""
         invite_cseq = cseq_hdr.split()[0] if cseq_hdr else str(d.invite_cseq)
         # captured order: …, CSeq, User-Agent, RAck, X-Google-Client-Info
@@ -817,8 +833,13 @@ class GVWebPhone:
         try:
             resp = await self._request(msg, timeout=15)
             log.info("PRACK rseq={} -> {}", rseq, resp.status_code)
+            if rseq_int >= 0:
+                d.pracked[rseq_int] = (
+                    "done" if resp.status_code < 300 else "failed")
         except Exception as e:
             log.warning("PRACK rseq={} failed: {}", rseq, e)
+            if rseq_int >= 0:
+                d.pracked[rseq_int] = "failed"
             self._emit("prack_failed", {"rseq": rseq, "error": str(e)})
 
     async def _send_ack(self, d: Dialog):
