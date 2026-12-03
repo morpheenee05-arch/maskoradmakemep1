@@ -140,6 +140,70 @@ def classify_http_status(status: int) -> str | None:
     return None
 
 
+def check_balance(api_key: str, timeout: int = 10) -> dict:
+    """Live balance for one Deepgram key via the Management API.
+
+    GET /v1/projects (takes the first project) then GET /v1/balance/<id>.
+    Returns a dict:
+        ok=True   -> {ok, project, balance, currency}
+        ok=False  -> {ok, http?, reason?, error, project?}
+    The pool's cooldown state is NOT touched here — this is a read-only
+    probe for dashboards, so it can run for any key at any time.
+    """
+    import requests
+
+    headers = {
+        "Authorization": f"Token {api_key}",
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.get(
+            "https://api.deepgram.com/v1/projects",
+            headers=headers, timeout=timeout,
+        )
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if r.status_code != 200:
+        return {
+            "ok": False, "http": r.status_code,
+            "reason": classify_http_status(r.status_code) or "error",
+            "error": r.text[:200],
+        }
+    try:
+        projects = (r.json().get("projects") or [])
+        proj = projects[0]
+        pid = proj.get("project_id")
+        name = proj.get("name", "")
+        if not pid:
+            raise ValueError("no project_id")
+    except Exception as e:
+        return {"ok": False, "error": f"bad projects payload: {e}"}
+
+    try:
+        b = requests.get(
+            f"https://api.deepgram.com/v1/balance/{pid}",
+            headers=headers, timeout=timeout,
+        )
+    except Exception as e:
+        return {"ok": False, "project": name, "error": f"{type(e).__name__}: {e}"}
+    if b.status_code != 200:
+        return {
+            "ok": False, "project": name, "http": b.status_code,
+            "reason": classify_http_status(b.status_code) or "error",
+            "error": b.text[:200],
+        }
+    try:
+        balances = (b.json().get("balances") or [])
+        entry = balances[0]
+        return {
+            "ok": True, "project": name,
+            "balance": entry.get("balance"),
+            "currency": entry.get("unit", "usd"),
+        }
+    except Exception as e:
+        return {"ok": False, "project": name, "error": f"bad balance payload: {e}"}
+
+
 def looks_like_auth_error(exc: BaseException) -> str | None:
     """Classify a websocket/connect exception as 'auth'/'quota'/None."""
     resp = getattr(exc, "response", None)
