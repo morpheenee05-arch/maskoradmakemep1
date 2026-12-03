@@ -149,6 +149,11 @@ def check_balance(api_key: str, timeout: int = 10) -> dict:
         ok=False  -> {ok, http?, reason?, error, project?}
     The pool's cooldown state is NOT touched here — this is a read-only
     probe for dashboards, so it can run for any key at any time.
+
+    NOTE: scoped (member) keys cannot read the management API at all — both
+    calls 403 — yet they can be perfectly usable for Listen/Speak. A 403
+    here is 'management API inaccessible', NOT 'key dead'; pair it with
+    probe_listen() for the real verdict.
     """
     import requests
 
@@ -241,3 +246,37 @@ def get_pool() -> DGKeyPool:
                 keys = [single] if single else []
             _POOL = DGKeyPool(keys)
     return _POOL
+
+
+async def probe_listen(api_key: str, timeout: int = 10) -> dict:
+    """Real usability check: open a websocket to the Listen endpoint.
+
+    This is exactly what the agents' STT does, so its verdict answers the
+    question that actually matters — can this key transcribe? Scoped keys
+    that fail check_balance() with 403 can still pass here.
+    Returns {ok: True} or {ok: False, http?, reason?, error}.
+    """
+    from websockets.asyncio.client import connect as _ws_connect
+
+    url = (
+        "wss://api.deepgram.com/v1/listen"
+        "?model=nova-2&encoding=linear16&sample_rate=24000&channels=1"
+    )
+    headers = {"Authorization": f"Token {api_key}"}
+    try:
+        async with _ws_connect(
+            url,
+            additional_headers=headers,
+            open_timeout=timeout,
+            ping_interval=None,
+            close_timeout=3,
+        ):
+            return {"ok": True}
+    except Exception as e:
+        resp = getattr(e, "response", None)
+        status = getattr(resp, "status_code", None) or getattr(resp, "status", None)
+        reason = classify_http_status(int(status)) if status else None
+        return {
+            "ok": False, "http": status, "reason": reason,
+            "error": f"{type(e).__name__}: {e}",
+        }

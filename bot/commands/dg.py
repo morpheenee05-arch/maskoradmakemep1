@@ -1,11 +1,16 @@
 """
-/dg — live Deepgram key health: balance per key via the Management API.
+/dg — live Deepgram key health: real balance + a Listen usability probe.
+
+Two independent checks per key:
+  1. Management API balance (/v1/projects + /v1/balance/<id>). Scoped
+     (member) keys cannot read it — HTTP 403 there does NOT mean the key
+     is dead, only that the balance is invisible.
+  2. probe_listen(): open a websocket to /v1/listen exactly like the
+     agents' STT does. Its verdict is what actually matters — can the key
+     transcribe right now?
 
 Reads the keys from the same place the settings screen edits
-(Redis gv:settings hash, local settings file as fallback) and probes
-/v1/projects + /v1/balance/<id> for each one. This is what tells a dead
-quota key (402/403 on connect) apart from a healthy one — with the actual
-balance instead of a bare error.
+(Redis gv:settings hash, local settings file as fallback).
 """
 import html
 import time
@@ -14,7 +19,7 @@ from telegram import Update
 from telegram.ext import ContextTypes, CommandHandler
 from loguru import logger
 
-from infra.dg_keys import mask_key, parse_keys, check_balance
+from infra.dg_keys import mask_key, parse_keys, check_balance, probe_listen
 
 
 def _esc(value) -> str:
@@ -46,21 +51,37 @@ async def _load_dg_keys(context) -> list[str]:
     return parse_keys(raw)
 
 
-def _state_line(res: dict) -> str:
+def _balance_line(res: dict) -> str:
     if res.get("ok"):
         bal = res.get("balance")
         cur = str(res.get("currency") or "usd")
         bal_str = f"{bal:.2f} {cur}" if isinstance(bal, (int, float)) else str(bal)
-        low = isinstance(bal, (int, float)) and bal <= 0
-        mark = "🔴" if low else "🟢"
+        mark = "🔴" if isinstance(bal, (int, float)) and bal <= 0 else "🟢"
         return f"{mark} balance <b>{_esc(bal_str)}</b> · {_esc(res.get('project'))}"
-    reason = res.get("reason")
     http = res.get("http")
-    if reason == "quota":
+    if http == 403:
+        # Scoped/member key — management API is off-limits by design.
+        return "⚪ balance n/a — scoped key (management API 403)"
+    if res.get("reason") == "quota":
         return f"🔴 QUOTA (HTTP {_esc(http)}) — top up the balance"
-    if reason == "auth":
+    if res.get("reason") == "auth":
         return f"🔴 AUTH (HTTP {_esc(http)}) — key dead or suspended"
+    if http is not None:
+        return f"🟠 HTTP {_esc(http)}: {_esc((res.get('error') or '')[:100])}"
     return f"🟠 {_esc(res.get('error') or 'error')}"
+
+
+def _probe_line(res: dict) -> str:
+    if res.get("ok"):
+        return "🟢 STT works (Listen websocket opens)"
+    http = res.get("http")
+    if res.get("reason") == "quota":
+        return f"🔴 STT DEAD — quota (HTTP {_esc(http)}), top up the balance"
+    if res.get("reason") == "auth":
+        return f"🔴 STT DEAD — key rejected (HTTP {_esc(http)})"
+    if http is not None:
+        return f"🟠 STT HTTP {_esc(http)}: {_esc((res.get('error') or '')[:100])}"
+    return f"🟠 STT {_esc(res.get('error') or 'error')}"
 
 
 async def dg_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -75,18 +96,22 @@ async def dg_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     status = await msg.reply_text(f"⏳ Checking {len(keys)} key(s)…")
     lines = [f"🔑 <b>Deepgram keys</b> · {time.strftime('%H:%M:%S')}"]
-    healthy = 0
+    usable = 0
     for key in keys:
-        res = check_balance(key)
-        if res.get("ok") and (res.get("balance") or 0) > 0:
-            healthy += 1
-        lines.append(f"• <code>{_esc(mask_key(key))}</code>\n  {_state_line(res)}")
-    if healthy == 0:
+        bal = check_balance(key)
+        probe = await probe_listen(key)
+        if probe.get("ok"):
+            usable += 1
+        lines.append(
+            f"• <code>{_esc(mask_key(key))}</code>\n"
+            f"  {_balance_line(bal)}\n  {_probe_line(probe)}"
+        )
+    if usable == 0:
         lines.append("\n🚨 <b>ALL keys are dead — STT/TTS is down fleet-wide.</b>")
-    elif healthy < len(keys):
-        lines.append(f"\n⚠️ {healthy}/{len(keys)} key(s) healthy.")
+    elif usable < len(keys):
+        lines.append(f"\n⚠️ {usable}/{len(keys)} key(s) usable for STT.")
     else:
-        lines.append(f"\n✅ {healthy}/{len(keys)} key(s) healthy.")
+        lines.append(f"\n✅ {usable}/{len(keys)} key(s) usable for STT.")
     try:
         await status.edit_text(
             "\n".join(lines), parse_mode="HTML", disable_web_page_preview=True
