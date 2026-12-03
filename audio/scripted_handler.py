@@ -1043,17 +1043,19 @@ class ScriptedCallHandler:
                 if self._stt_send_count and self._stt_send_count % 500 == 0:
                     logger.debug(f"STT: {self._stt_send_count} packets sent")
                 # Silent-socket watchdog: a socket that has taken 50+ packets
-                # (~1s of audio) but produced NO message for 25s is dead in
+                # (~1s of audio) but produced NO message for 12s is dead in
                 # practice — Deepgram always answers a live socket. Force a
                 # reconnect instead of letting the call burn to timeout with
                 # zero transcripts (the "26 timeouts" agent had exactly this).
+                # 12s because a missed voicemail greeting window costs ~1
+                # gate of delay; 25s was turning voicemails into timeouts.
                 if (
                     self._call_active
                     and self._stt_sent_since_connect > 50
-                    and time.time() - self._last_stt_msg_at > 25
+                    and time.time() - self._last_stt_msg_at > 12
                 ):
                     logger.warning(
-                        "STT socket silent 25s mid-call (audio sent, zero "
+                        "STT socket silent 12s mid-call (audio sent, zero "
                         "replies) — forcing reconnect"
                     )
                     await self._mark_stt_disconnected("socket silent mid-call", ws)
