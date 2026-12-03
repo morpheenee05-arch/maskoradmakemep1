@@ -582,7 +582,17 @@ class GVWebPhone:
         self._pending.pop(d.invite_branch, None)
         try:
             if d.answered:
-                await self._send_in_dialog("BYE")
+                # 200 OK to BYE usually comes in milliseconds. When the SBC
+                # ignores our BYE (the same dialog-matching quirk that
+                # produces "ACK not received" storms), the default 20s
+                # request timeout held the line for the full 20s on EVERY
+                # such call — bloated recordings, stalled slots, timeouts.
+                # Release fast: the dialog dies locally either way.
+                try:
+                    await self._send_in_dialog("BYE", timeout=3.0)
+                except Exception:
+                    log.info("sip: no 200 OK to BYE in 3s — dialog released "
+                             "locally (call is dead for us anyway)")
             else:
                 # RFC 3261 §9.1: CANCEL must reuse the INVITE's Via branch and
                 # CSeq number, or the SBC answers 481 and keeps the INVITE
@@ -884,12 +894,12 @@ class GVWebPhone:
         return msg
 
     async def _send_in_dialog(self, method: str, body: str = "",
-                              content_type: str = ""):
+                              content_type: str = "", timeout: float = 20.0):
         extra = [("Content-Type", content_type)] if content_type else None
         msg = self._dialog_request(method, extra=extra)
         if body:
             msg.body = body
-        return await self._request(msg)
+        return await self._request(msg, timeout=timeout)
 
     # ── session timer (only if the 200 OK makes us the refresher) ──
 

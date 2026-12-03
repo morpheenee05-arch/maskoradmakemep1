@@ -995,9 +995,7 @@ class ScriptedCallHandler:
             if self._stt_connected and self._stt_ws is not None:
                 await asyncio.sleep(0.5)
                 continue
-            # Deeper backoff with a higher ceiling: 826 failed reconnects in a
-            # storm hammer Deepgram and make the outage self-sustaining.
-            backoff = min(15.0, 0.5 * (2 ** min(self._stt_connect_failures, 5))) + random.uniform(0.0, 0.5)
+            backoff = min(6.0, 0.5 * (2 ** min(self._stt_connect_failures, 4))) + random.uniform(0.0, 0.3)
             if self._stt_connect_failures > 0:
                 await asyncio.sleep(backoff)
             await self._connect_stt_once()
@@ -1042,20 +1040,22 @@ class ScriptedCallHandler:
                 self._stt_sent_since_connect += 1
                 if self._stt_send_count and self._stt_send_count % 500 == 0:
                     logger.debug(f"STT: {self._stt_send_count} packets sent")
-                # Silent-socket watchdog: a socket that has taken 50+ packets
-                # (~1s of audio) but produced NO message for 12s is dead in
-                # practice — Deepgram always answers a live socket. Force a
-                # reconnect instead of letting the call burn to timeout with
-                # zero transcripts (the "26 timeouts" agent had exactly this).
-                # 12s because a missed voicemail greeting window costs ~1
-                # gate of delay; 25s was turning voicemails into timeouts.
+                # Silent-socket watchdog. Deepgram replies within seconds of
+                # any speech, so a socket that has taken 200+ packets (~4s
+                # of audio) yet produced NO message for 20s is dead in
+                # practice — force a reconnect instead of letting the call
+                # burn to timeout with zero transcripts (the "26 timeouts"
+                # agent had exactly this). The 20s/200-packet gate keeps it
+                # from churning on legitimately quiet call phases, where DG
+                # simply has nothing to say (a 12s threshold was firing on
+                # silent callees and dropping greeting windows).
                 if (
                     self._call_active
-                    and self._stt_sent_since_connect > 50
-                    and time.time() - self._last_stt_msg_at > 12
+                    and self._stt_sent_since_connect > 200
+                    and time.time() - self._last_stt_msg_at > 20
                 ):
                     logger.warning(
-                        "STT socket silent 12s mid-call (audio sent, zero "
+                        "STT socket silent 20s mid-call (audio sent, zero "
                         "replies) — forcing reconnect"
                     )
                     await self._mark_stt_disconnected("socket silent mid-call", ws)
