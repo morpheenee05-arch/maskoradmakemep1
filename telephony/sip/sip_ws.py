@@ -283,8 +283,21 @@ class GVWebPhone:
 
     @staticmethod
     def _trace(direction: str, msg: "SipMessage"):
-        if _TRACE:
-            log.info("sip-trace {}", _trace_line(direction, msg))
+        if not _TRACE:
+            return
+        log.info("sip-trace {}", _trace_line(direction, msg))
+        # Full headers for the messages that settle the ACK question:
+        # 2xx INVITE responses (what Google's Contact really carries) and
+        # our ACKs (what we actually put on the wire). Everything else stays
+        # compact to keep the log readable.
+        if (msg.is_request and msg.method == "ACK") or (
+                not msg.is_request and msg.method == "INVITE"
+                and msg.status_code >= 200):
+            try:
+                log.info("sip-full {}\n{}", direction,
+                         msg.to_bytes().decode(errors="replace"))
+            except Exception:
+                pass
 
     @property
     def _reg_uri(self) -> str:
