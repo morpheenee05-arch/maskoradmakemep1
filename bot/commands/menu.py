@@ -819,15 +819,26 @@ async def _dg_payload(context, force: bool = False) -> tuple:
         "",
         "Rotation is automatic: a rejected key is parked and agents switch "
         "to the next one (TTS, STT, Voice Agent).",
+        "Tap 🗑 next to a key to remove it manually.",
     ]
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ Add keys", callback_data="camp:dg:add")],
-        [
-            InlineKeyboardButton("🔄 Refresh balances", callback_data="camp:dg:refresh"),
-            InlineKeyboardButton("🧹 Remove dead/spent", callback_data="camp:dg:clean"),
-        ],
-        _back("camp:set"),
-    ])
+    delete_rows = [
+        [InlineKeyboardButton(
+            f"🗑 {_esc(mask_key(k))}",
+            callback_data=f"camp:dg:del:{i}",
+        )]
+        for i, (k, _st, _b, _n) in enumerate(rows)
+    ]
+    markup = InlineKeyboardMarkup(
+        delete_rows
+        + [
+            [InlineKeyboardButton("➕ Add keys", callback_data="camp:dg:add")],
+            [
+                InlineKeyboardButton("🔄 Refresh balances", callback_data="camp:dg:refresh"),
+                InlineKeyboardButton("🧹 Remove dead/spent", callback_data="camp:dg:clean"),
+            ],
+            _back("camp:set"),
+        ]
+    )
     return "\n".join(lines), markup
 
 
@@ -886,6 +897,35 @@ async def _dg_cleanup(update, context, query):
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("🔑 Back to Deepgram", callback_data="camp:dg"),
         ]]),
+    )
+
+
+async def _dg_delete_one(context, query, idx_str: str):
+    """Remove ONE key by its index in the current effective list."""
+    from infra.dg_keys import mask_key
+
+    try:
+        idx = int(idx_str)
+    except ValueError:
+        await query.answer("Bad key index.", show_alert=True)
+        return
+    overrides = await _load_settings(context)
+    keys = _dg_current_keys(overrides)
+    if idx < 0 or idx >= len(keys):
+        await query.answer(
+            "Key list changed — reopen Deepgram and retry.", show_alert=True
+        )
+        return
+    removed = keys.pop(idx)
+    try:
+        where = await _dg_save_keys(context, keys)
+    except Exception as e:
+        await query.answer(f"Save failed: {str(e)[:100]}", show_alert=True)
+        return
+    await query.message.reply_text(
+        f"🗑 Removed <code>{_esc(mask_key(removed))}</code> → {where}.\n"
+        f"Remaining: <b>{len(keys)}</b> key(s).",
+        parse_mode="HTML",
     )
 
 
@@ -1126,6 +1166,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await _edit(query, text, markup)
             elif sub == "clean":
                 await _dg_cleanup(update, context, query)
+                text, markup = await _dg_payload(context, force=True)
+                await _edit(query, text, markup)
+            elif sub == "del" and len(parts) > 3:
+                await _dg_delete_one(context, query, parts[3])
                 text, markup = await _dg_payload(context, force=True)
                 await _edit(query, text, markup)
             else:
