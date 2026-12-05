@@ -53,6 +53,13 @@ class SipAudioManager:
         """Attach the active call's media session."""
         self.detach_session()
         self._session = session
+        # Audio chunks are processed right on this call's media thread —
+        # forwarding every 20ms chunk to the main loop saturated it under
+        # load (see SipMediaSession.audio_direct). The handler's capture
+        # path is thread-safe: STT queue is a queue.Queue, DTMF feeding is
+        # per-session, _set_result hops loops with call_soon_threadsafe,
+        # and the recorder serializes with its own lock.
+        session.audio_direct = True
         session.on_audio = self._on_remote_audio
         try:
             session.on_dtmf = self._on_dtmf_event

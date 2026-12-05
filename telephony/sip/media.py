@@ -543,6 +543,15 @@ class SipMediaSession:
         except RuntimeError:
             self._main_loop = None
         self._media_loop = _new_media_loop()
+        # Per-chunk audio is HEAVY (numpy + DTMF + resample per 20ms, 50
+        # chunks/s per call). Forwarding every chunk to the main loop via
+        # call_soon_threadsafe saturated it at 8 calls (400+ callbacks/s,
+        # ~1-3ms each): timers fired 20-70s late, SIP responses were read
+        # long after Google's timer-H — the "ACK not received" storms.
+        # audio_direct=True runs the audio callback on THIS media thread
+        # (one per call) and leaves only rare signaling events on the main
+        # loop. Set before assigning on_audio.
+        self.audio_direct = False
         self.on_audio = on_audio
         self.on_state = self._forward(on_state)
         # RFC 4733 DTMF: callback(key: str) fired on telephone-event packets.
@@ -589,7 +598,7 @@ class SipMediaSession:
     @on_audio.setter
     def on_audio(self, cb):
         self._on_audio_cb = cb
-        self._on_audio_fwd = self._forward(cb)
+        self._on_audio_fwd = cb if self.audio_direct else self._forward(cb)
 
     @property
     def on_dtmf(self):
@@ -798,7 +807,9 @@ class SipMediaSession:
 
     def set_on_frame_sent(self, cb: Optional[Callable[[bytes], None]]):
         """Tap float32 48kHz frames at the moment they go on the wire."""
-        self._out_track.on_frame_sent = self._forward(cb)
+        self._out_track.on_frame_sent = (
+            cb if self.audio_direct else self._forward(cb)
+        )
 
     # ── audio in ──
 
