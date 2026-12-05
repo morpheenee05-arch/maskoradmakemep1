@@ -100,10 +100,12 @@ async def main_async(args) -> int:
                 aid = a["agent_id"]
                 jid = await bus.dispatch_job(aid, {
                     "type": "logs",
-                    "params": {"lines": args.lines, "grep": args.grep},
+                    "params": {"lines": args.lines, "grep": args.grep,
+                               "file": args.file},
                 })
                 job_ids[jid] = aid
                 print(f"→ {aid}: logs job {jid} (lines={args.lines}"
+                      f"{f' file={args.file}' if args.file else ''}"
                       f"{f' grep={args.grep}' if args.grep else ''})")
 
             deadline = time.time() + args.timeout
@@ -151,6 +153,8 @@ def main():
                     help="agent id / host / ip substring, or 'all'")
     ap.add_argument("--lines", type=int, default=300, help="tail lines (max 3000)")
     ap.add_argument("--grep", default="", help="case-insensitive regex filter")
+    ap.add_argument("--file", default="",
+                    help="basename of another log (e.g. loop_stall_31412.txt)")
     ap.add_argument("--timeout", type=int, default=30, help="wait seconds")
     ap.add_argument("--list", action="store_true", help="just list agents")
     args = ap.parse_args()

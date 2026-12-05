@@ -259,6 +259,7 @@ class GVWebPhone:
         self._session_refresh_task: Optional[asyncio.Task] = None
 
         self._pending: dict[str, asyncio.Future] = {}   # branch → Future[SipMessage]
+        self._full_traced: set = set()                  # sip-full once per dialog
         self.dialog: Optional[Dialog] = None
         self.sdp_answerer: Optional[SdpAnswerer] = None  # for in-dialog offers
         # Fills P-RTP-Stat on our 200 OK to BYE (wired to the media layer).
@@ -284,19 +285,29 @@ class GVWebPhone:
     def registered(self) -> bool:
         return self._is_registered and not self._closed
 
-    @staticmethod
-    def _trace(direction: str, msg: "SipMessage"):
+    def _trace(self, direction: str, msg: "SipMessage"):
         if not _TRACE:
             return
         log.info("sip-trace {}", _trace_line(direction, msg))
         # Full headers for the messages that settle the ACK question:
         # 2xx INVITE responses (what Google's Contact really carries) and
         # our ACKs (what we actually put on the wire). Everything else stays
-        # compact to keep the log readable.
+        # compact to keep the log readable. ONCE per dialog+kind: during a
+        # retransmission storm the multi-KB dumps themselves were stalling
+        # the event loop (storm → dump flood → bigger storm).
         if (msg.is_request and msg.method == "ACK") or (
                 not msg.is_request and msg.method == "INVITE"
                 and msg.status_code >= 200):
             try:
+                key = (
+                    msg.header("Call-ID") or "",
+                    msg.method if msg.is_request else f"INVITE:{msg.status_code}",
+                )
+                if key in self._full_traced:
+                    return
+                self._full_traced.add(key)
+                if len(self._full_traced) > 500:
+                    self._full_traced.clear()
                 log.info("sip-full {}\n{}", direction,
                          msg.to_bytes().decode(errors="replace"))
             except Exception:

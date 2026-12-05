@@ -98,23 +98,27 @@ async def _publish_wipe_screenshot(bus, job_id: str, aid: str, path, caption: st
     })
 
 
-def _read_log_tail(n_lines: int, pattern: str, max_chars: int):
+def _read_log_tail(n_lines: int, pattern: str, max_chars: int, fname: str = ""):
     """Tail of this agent's ai-caller.log, optionally grep-filtered.
 
     Reads only the end of the file (cap 8 MB), newest lines win. `pattern`
     is a case-insensitive regex, falling back to a plain substring when the
-    regex does not compile. Returns (text, note).
+    regex does not compile. `fname` (basename only) selects another log,
+    e.g. logs/loop_stall_*.txt. Returns (text, note).
     """
     import re as _re
     from pathlib import Path as _Path
 
-    candidates = [
-        _Path(getattr(config, "BASE_DIR", _Path.cwd())) / "ai-caller.log",
-        _Path("ai-caller.log"),
-    ]
+    base = _Path(getattr(config, "BASE_DIR", _Path.cwd()))
+    fname = _Path(fname).name if fname else ""  # basename only — no traversal
+    candidates = []
+    if fname:
+        candidates += [base / "logs" / fname, base / fname, _Path("logs") / fname]
+    else:
+        candidates += [base / "ai-caller.log", _Path("ai-caller.log")]
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
-        raise FileNotFoundError("ai-caller.log not found on this agent")
+        raise FileNotFoundError(f"{fname or 'ai-caller.log'} not found on this agent")
 
     size = path.stat().st_size
     with open(path, "rb") as fh:
@@ -159,7 +163,10 @@ async def _handle_logs_job(bus, job: dict):
     except (TypeError, ValueError):
         max_chars = 200_000
     try:
-        text, note = _read_log_tail(n_lines, pattern, max_chars)
+        text, note = _read_log_tail(
+            n_lines, pattern, max_chars,
+            fname=str(params.get("file") or "").strip(),
+        )
         err = None
     except Exception as e:
         text, note, err = "", "", str(e)
@@ -1754,11 +1761,13 @@ async def _loop_lag_watchdog():
             if lag > 10.0 and now - last_dump > 120:
                 last_dump = now
                 try:
+                    import io
+                    buf = io.StringIO()
+                    faulthandler.dump_traceback(file=buf)
+                    logger.warning(f"event-loop stall stacks:\n{buf.getvalue()}")
                     out = config.BASE_DIR / "logs" / f"loop_stall_{int(now)}.txt"
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    with open(out, "w", encoding="utf-8") as f:
-                        faulthandler.dump_traceback(file=f)
-                    logger.warning(f"event-loop stall: thread stacks in {out}")
+                    out.write_text(buf.getvalue(), encoding="utf-8")
                 except Exception:
                     pass
 
