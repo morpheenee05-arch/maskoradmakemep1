@@ -1734,6 +1734,35 @@ async def _poll_update_signal(bus, update_state: dict, stop_event: asyncio.Event
     stop_event.set()
 
 
+async def _loop_lag_watchdog():
+    """Measure event-loop responsiveness: sleep 0.5s and report overshoot.
+
+    A stalled loop is invisible in per-call logs (timers and socket reads
+    just "happen late"). This catches stalls directly; a long stall also
+    dumps all thread stacks to logs/ so the blocker can be named.
+    """
+    import faulthandler
+    last = time.monotonic()
+    last_dump = 0.0
+    while True:
+        await asyncio.sleep(0.5)
+        now = time.monotonic()
+        lag = now - last - 0.5
+        last = now
+        if lag > 2.0:
+            logger.warning(f"event-loop stall: {lag:.1f}s — no callbacks ran")
+            if lag > 10.0 and now - last_dump > 120:
+                last_dump = now
+                try:
+                    out = config.BASE_DIR / "logs" / f"loop_stall_{int(now)}.txt"
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with open(out, "w", encoding="utf-8") as f:
+                        faulthandler.dump_traceback(file=f)
+                    logger.warning(f"event-loop stall: thread stacks in {out}")
+                except Exception:
+                    pass
+
+
 async def run_agent():
     config.validate_config()
 
@@ -1745,6 +1774,7 @@ async def run_agent():
     logger.info("=" * 50)
 
     dashboard.start()
+    lag_watchdog = asyncio.create_task(_loop_lag_watchdog())
 
     bus = RedisBus()
     if not await bus.ping():

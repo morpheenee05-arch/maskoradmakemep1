@@ -232,6 +232,7 @@ class SipPhoneClient:
                 asyncio.ensure_future(self._apply_answer(sdp))
         elif kind in ("failed", "bye"):
             was_active = self._state == "active"
+            was_answered = self._answered_at is not None
             self._state = "ended"
             if kind == "failed":
                 self._sip_fail_code = info.get("code")
@@ -239,18 +240,27 @@ class SipPhoneClient:
                 logger.warning(
                     f"sip {self._tag}: call FAILED by network: "
                     f"{info.get('code')} {info.get('reason')}")
-            elif not was_active and self._sip_fail_code is None:
+            elif was_answered:
+                # The call DID answer — a BYE (or its retransmission) ends an
+                # established dialog. Never downgrade this to a pre-answer
+                # outcome: wait_for_connect may still be pending, and the
+                # answer must win over the late BYE.
+                if was_active:
+                    talk = (f"{round(time.monotonic() - self._answered_at, 1)}s"
+                            if self._answered_at else "unknown")
+                    logger.info(
+                        f"sip {self._tag}: remote BYE after {talk} of talk "
+                        f"(reason={info.get('reason') or '—'})")
+                else:
+                    logger.debug(
+                        f"sip {self._tag}: duplicate BYE for an already-ended "
+                        f"answered call (reason={info.get('reason') or '—'})")
+            elif self._sip_fail_code is None:
                 # Pre-answer BYE — the far end gave up while we were ringing.
                 self._sip_fail_code = "bye"
                 self._sip_fail_reason = info.get("reason") or "remote ended during setup"
                 logger.info(
                     f"sip {self._tag}: pre-answer BYE (reason={info.get('reason') or '—'})")
-            else:
-                talk = (f"{round(time.monotonic() - self._answered_at, 1)}s"
-                        if self._answered_at else "unknown")
-                logger.info(
-                    f"sip {self._tag}: remote BYE after {talk} of talk "
-                    f"(reason={info.get('reason') or '—'})")
             for ev in (self._answered_ev, self._end_ev):
                 if ev is not None:
                     ev.set()
@@ -344,7 +354,9 @@ class SipPhoneClient:
         try:
             await asyncio.wait_for(ev.wait(), timeout=timeout)
         except asyncio.TimeoutError:
-            return False
+            # The answer may have landed on the same tick the timer fired
+            # (event-loop lag): a real answer outranks the timer.
+            return self._state == "active"
         return self._state == "active"
 
     def check_call_status(self) -> str:
@@ -358,6 +370,8 @@ class SipPhoneClient:
     def sip_call_diag(self) -> dict:
         """Signaling trace of the current/last call — why no 200 OK happened."""
         d: dict = {}
+        if self._answered_at is not None:
+            d["answered"] = True
         if self._sip_ring_count:
             d["sip_rings"] = self._sip_ring_count
         if self._sip_early_media:

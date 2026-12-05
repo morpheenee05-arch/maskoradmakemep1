@@ -161,6 +161,10 @@ def _classify_no_connect(diag: dict):
     """
     if diag.get("media_failed"):
         return "failed", "media_failed_pre_answer"
+    if diag.get("answered"):
+        # A 200 OK WAS seen (and possibly a timer-H BYE right after), but the
+        # connect wait lost the race — an answered call is not "no answer".
+        return "hangup", "answered_late"
     code = str(diag.get("sip_fail_code") or "")
     if code == "603":
         return "declined", "declined(603)"

@@ -459,7 +459,12 @@ class GVWebPhone:
         if m:
             self._reg_expires = int(m.group(1))
         self._is_registered = True
-        self._reregister_task = asyncio.create_task(self._reregister_loop())
+        # One refresh loop per connection — register() is also called by
+        # recovery paths, and each unguarded create_task stacked another
+        # loop that hammered REGISTERs.
+        t = self._reregister_task
+        if t is None or t.done():
+            self._reregister_task = asyncio.create_task(self._reregister_loop())
         self._emit("registered", {"expires": self._reg_expires,
                                   "p_associated": bool(self._p_associated)})
 
@@ -493,15 +498,27 @@ class GVWebPhone:
         return msg
 
     async def _reregister_loop(self):
+        # The sleep must be INSIDE the loop: the old shape slept once, then
+        # re-REGISTERed in a tight no-delay cycle on success — and every
+        # successful register() spawned yet another loop. At the 55-minute
+        # refresh mark all accounts started hammering Google with a REGISTER
+        # every ~0.3s, and Google answered with a 603 Declined storm.
+        fail_streak = 0
         try:
-            await asyncio.sleep(max(60, self._reg_expires - REGISTER_REFRESH_MARGIN))
             while not self._closed:
+                await asyncio.sleep(max(60, self._reg_expires - REGISTER_REFRESH_MARGIN))
+                if self._closed:
+                    break
                 try:
                     await self.register()
+                    fail_streak = 0
                 except Exception as e:
+                    fail_streak += 1
                     log.warning("re-REGISTER failed: {}", e)
                     self._emit("register_failed", {"error": str(e)})
-                    await asyncio.sleep(30)
+                    # Escalating backoff: on throttling (603) or auth churn a
+                    # fast retry loop only deepens Google's rate-limit.
+                    await asyncio.sleep(min(300.0, 30.0 * fail_streak))
         except asyncio.CancelledError:
             pass
 

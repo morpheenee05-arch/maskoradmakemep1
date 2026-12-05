@@ -9,6 +9,22 @@ from rich.panel import Panel
 from rich import box
 
 
+class _LiveView:
+    """Renderable that rebuilds the panel on every rich refresh tick.
+
+    Passing this to Live lets the auto-refresh thread paint the CURRENT
+    state on its own — callers then never render synchronously (a rich
+    re-render + stdout write per STT interim used to run on the asyncio
+    loop and, on a headless service, could block it for tens of seconds).
+    """
+
+    def __init__(self, render):
+        self._render = render
+
+    def __rich_console__(self, console, options):
+        yield from self._render().__rich_console__(console, options)
+
+
 class ConsoleDashboard:
     def __init__(self):
         self.workers: Dict[int, dict] = {}
@@ -24,11 +40,15 @@ class ConsoleDashboard:
         self.live: Optional[Live] = None
 
     def start(self):
+        if not sys.stdout.isatty():
+            # Service/headless run: there is no console to paint, and
+            # writing to a drained-never pipe can stall the main loop.
+            return
         if not self.live:
             self.live = Live(
-                self._generate_table(),
+                _LiveView(self._generate_table),
                 console=self.console,
-                refresh_per_second=4,
+                refresh_per_second=2,
             )
             self.live.start()
 
@@ -40,8 +60,6 @@ class ConsoleDashboard:
     def set_pool_status(self, status: str):
         """Update the overall pool status shown in the dashboard header."""
         self._pool_status = status
-        if self.live:
-            self.live.update(self._generate_table())
 
     def update_worker(
         self,
@@ -58,8 +76,6 @@ class ConsoleDashboard:
             self.workers[worker_id]["status"] = status
         if stt is not None:
             self.workers[worker_id]["stt"] = stt
-        if self.live:
-            self.live.update(self._generate_table())
 
     def _generate_table(self) -> Panel:
         table = Table(
