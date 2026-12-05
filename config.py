@@ -109,6 +109,27 @@ DG_THINK_ENDPOINT_URL = os.getenv("DG_THINK_ENDPOINT_URL", "")
 DG_THINK_ENDPOINT_HEADERS = os.getenv("DG_THINK_ENDPOINT_HEADERS", "")
 DG_SPEAK_MODEL = os.getenv("DG_SPEAK_MODEL", "aura-2-helena-en")
 
+# Deepgram API endpoint host. api.deepgram.com is geo-DNS routed and every
+# resolver pins a different regional PoP (api.va1/api-alt.sac1/api-alt.md1…),
+# some of which sit behind lossy routes from certain DCs — each fresh TLS
+# handshake then becomes a lottery (SYN drops, 20s retransmit stalls), which
+# is exactly what the fleet's STT connect timeouts and hung TTS posts were.
+# Pin the host to the PoP that probes best from the agents
+# (tools/dg_probe.py), e.g. DG_API_HOST=api-alt.md1.deepgram.com for EU boxes.
+# Remote-settable via the bot settings screen.
+DG_API_HOST = os.getenv("DG_API_HOST", "api.deepgram.com").strip() or "api.deepgram.com"
+
+
+def dg_rest_base() -> str:
+    """https:// base for Deepgram REST endpoints (reads the live attribute,
+    so a remote settings push takes effect without a restart)."""
+    return f"https://{globals().get('DG_API_HOST', 'api.deepgram.com')}"
+
+
+def dg_ws_base() -> str:
+    """wss:// base for Deepgram realtime endpoints (see dg_rest_base)."""
+    return f"wss://{globals().get('DG_API_HOST', 'api.deepgram.com')}"
+
 # Logging
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 

@@ -205,12 +205,20 @@ TTS_HEADROOM_GAIN = 0.85
 class ScriptedCallHandler:
     """Handles scripted IVR calls: STT voicemail detection + DTMF-only responses."""
 
-    TTS_URL = "https://api.deepgram.com/v1/speak"
-    STT_URL = "wss://api.deepgram.com/v1/listen"
+    TTS_PATH = "/v1/speak"
+    STT_PATH = "/v1/listen"
     RATE = 24000  # 24kHz, matches audio engine
     INTRO_GATE_LEAD_SEC = 4.5
     RETRY_GATE_LEAD_SEC = 4.0
     _RESAMPLED_CACHE: dict[tuple, dict[str, bytes]] = {}
+
+    @classmethod
+    def _tts_url(cls) -> str:
+        return config.dg_rest_base() + cls.TTS_PATH
+
+    @classmethod
+    def _stt_base(cls) -> str:
+        return config.dg_ws_base() + cls.STT_PATH
 
     def __init__(
         self,
@@ -423,12 +431,15 @@ class ScriptedCallHandler:
 
         Rotates through the shared key pool: a key rejected with an
         auth/quota error goes on cooldown and the next key is tried, so
-        one exhausted key never silences the whole agent.
+        one exhausted key never silences the whole agent. Plain network
+        failures (status 0: TLS lottery loss, timeout) are retried a
+        couple of times before giving up — a single unlucky handshake
+        used to cost the whole call ("TTS intro missing").
         """
         from infra.dg_keys import get_pool, classify_http_status
 
         url = (
-            f"{self.TTS_URL}"
+            f"{self._tts_url()}"
             f"?model={config.DG_SPEAK_MODEL}"
             f"&encoding=linear16"
             f"&sample_rate={self.RATE}"
@@ -438,7 +449,10 @@ class ScriptedCallHandler:
         if not keys:
             logger.error("TTS: no Deepgram API keys configured")
             return b""
-        for _ in range(len(keys)):
+        # Every key gets a shot at auth/quota rotation; transient network
+        # errors add up to 3 extra attempts on top of that.
+        max_attempts = len(keys) + 3
+        for attempt in range(max_attempts):
             key = pool.current()
             if not key:
                 break
@@ -452,7 +466,18 @@ class ScriptedCallHandler:
             if reason:
                 pool.mark_bad(key, reason=reason)
                 continue  # try the next key
-            return b""  # non-auth failure — retrying with another key won't help
+            if status == 0 or status >= 500:
+                # Transient failure (timeout / TLS reset / DG-side 5xx):
+                # retrying the same healthy key is exactly what helps here.
+                delay = 0.6 + attempt * 0.4
+                logger.warning(
+                    f"TTS transient failure "
+                    f"({'network' if status == 0 else f'HTTP {status}'}, "
+                    f"attempt {attempt + 1}/{max_attempts}) — retry in {delay:.1f}s"
+                )
+                await asyncio.sleep(delay)
+                continue
+            return b""  # other HTTP failure — retrying won't help
         logger.error("TTS: all Deepgram keys failed")
         return b""
 
@@ -464,7 +489,12 @@ class ScriptedCallHandler:
         }
         try:
             if aiohttp is not None:
-                async with aiohttp.ClientSession() as session:
+                # Hard caps: a hung connect used to block for aiohttp's 300s
+                # default and stall the whole call on a lossy route.
+                timeout = aiohttp.ClientTimeout(
+                    total=30, connect=15, sock_read=25
+                )
+                async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.post(url, headers=headers, data=text) as resp:
                         if resp.status != 200:
                             error = await resp.text()
@@ -475,7 +505,7 @@ class ScriptedCallHandler:
                 self._generate_tts_urllib, url, headers, text
             )
         except Exception as e:
-            logger.error(f"TTS generation failed: {e}")
+            logger.error(f"TTS generation failed: {type(e).__name__}: {e}")
             return 0, b""
 
     @staticmethod
@@ -867,7 +897,7 @@ class ScriptedCallHandler:
             f"&endpointing=150"
             f"&utterance_end_ms=1000"
         )
-        return self.STT_URL + params
+        return self._stt_base() + params
 
     async def _close_stt_socket(self, ws):
         if ws is None:

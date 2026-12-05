@@ -1168,7 +1168,7 @@ def _dg_transcribe_sync(pcm: bytes, rate: int, key: str) -> str:
 
     model = getattr(_cfg, "DG_LISTEN_MODEL", "nova-2")
     url = (
-        f"https://api.deepgram.com/v1/listen?model={model}"
+        f"{_cfg.dg_rest_base()}/v1/listen?model={model}"
         f"&encoding=linear16&sample_rate={rate}&channels=1"
     )
     req = urllib.request.Request(url, data=pcm, method="POST", headers={

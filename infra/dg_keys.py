@@ -157,13 +157,15 @@ def check_balance(api_key: str, timeout: int = 10) -> dict:
     """
     import requests
 
+    import config as _cfg
+    rest_base = _cfg.dg_rest_base()
     headers = {
         "Authorization": f"Token {api_key}",
         "Content-Type": "application/json",
     }
     try:
         r = requests.get(
-            "https://api.deepgram.com/v1/projects",
+            f"{rest_base}/v1/projects",
             headers=headers, timeout=timeout,
         )
     except Exception as e:
@@ -186,7 +188,7 @@ def check_balance(api_key: str, timeout: int = 10) -> dict:
 
     try:
         b = requests.get(
-            f"https://api.deepgram.com/v1/balance/{pid}",
+            f"{rest_base}/v1/balance/{pid}",
             headers=headers, timeout=timeout,
         )
     except Exception as e:
@@ -258,8 +260,9 @@ async def probe_listen(api_key: str, timeout: int = 10) -> dict:
     """
     from websockets.asyncio.client import connect as _ws_connect
 
+    import config as _cfg
     url = (
-        "wss://api.deepgram.com/v1/listen"
+        f"{_cfg.dg_ws_base()}/v1/listen"
         "?model=nova-2&encoding=linear16&sample_rate=24000&channels=1"
     )
     headers = {"Authorization": f"Token {api_key}"}

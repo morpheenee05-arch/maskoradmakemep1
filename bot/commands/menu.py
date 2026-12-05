@@ -723,8 +723,10 @@ async def _dg_key_report(client, key: str) -> tuple:
     dead means Deepgram itself rejected the key (401/403).
     """
     try:
+        import config as _cfg
+        rest_base = _cfg.dg_rest_base()
         r = await client.get(
-            "https://api.deepgram.com/v1/projects",
+            f"{rest_base}/v1/projects",
             headers={"Authorization": f"Token {key}"},
         )
         if r.status_code in (401, 403):
@@ -736,7 +738,7 @@ async def _dg_key_report(client, key: str) -> tuple:
             return (key, "ok", 0.0, "no projects")
         pid = projects[0].get("project_id")
         rb = await client.get(
-            f"https://api.deepgram.com/v1/projects/{pid}/balances",
+            f"{rest_base}/v1/projects/{pid}/balances",
             headers={"Authorization": f"Token {key}"},
         )
         if rb.status_code != 200:

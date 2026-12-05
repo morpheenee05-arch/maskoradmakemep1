@@ -28,6 +28,7 @@ SETTABLE: dict[str, tuple[str, bool, str]] = {
     "DG_LISTEN_MODEL": ("str", False, "🎙"),
     "DG_SPEAK_MODEL": ("str", False, "🔊"),
     "DG_THINK_MODEL": ("str", False, "🧠"),
+    "DG_API_HOST": ("str", False, "🌐"),
     # Browser startup / login
     "GV_INIT_LOGIN_CONCURRENCY": ("int", False, "🚀"),
     "GV_LOGIN_CONCURRENCY": ("int", False, "🔐"),
