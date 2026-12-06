@@ -89,6 +89,14 @@ THROTTLE_INTERCEPT_PHRASES = (
 )
 
 # Extra VM phrase heuristics and spoken-digit normalization.
+# STRONG = phrases only a RECORDED greeting / carrier intercept produces;
+# one hit ends the call immediately. Anything a live human can also say
+# ("you've reached Aquapena" — a receptionist, "thank you for calling",
+# "he is not available") was moved to scoring: production logs showed real
+# answers being hung up as 'voicemail' on those.
+# NB: "please state your name" / "will try to connect you" are Google
+# Voice CALL SCREENING — a live pickup path, never a mailbox; they are
+# deliberately not in any list.
 VM_STRONG_PHRASES = {
     "leave your message",
     "leave a message",
@@ -97,13 +105,9 @@ VM_STRONG_PHRASES = {
     "send me a text",
     "verizon wireless",
     "voice mail",
-    "you've reached",
-    "you have reached",
     "your call has been",
     "has been forwarded",
     "your call has been forwarded",
-    "inconvenience",
-    "sorry but",
     "if you record",
     "if you're satisfied with the",
     "hi if you record your name",
@@ -114,52 +118,33 @@ VM_STRONG_PHRASES = {
     "enter message",
     "add to your message",
     "to erase where you left off",
-    "are you still there",
     "message press two",
     "please stay on the line",
     "continue recording",
     "you have finished",
     "when you have finished recording",
     "you may hang up",
-    "i'm sorry i missed your call",
-    "im sorry i missed your call",
-    "i'll get back to you",
-    "ill get back to you",
-    "i can't get to the phone",
-    "i cant get to the phone",
-    "i can't come to the phone",
-    "i cant come to the phone",
-    "will try to connect you",
-    "google voice",
-    "virtual assistant",
-    "virtual assitant",
-    "thank you for calling",
-    "thanks for calling",
     "automated attendant",
-    "business hours",
     "hang up and dial",
     "mailbox is full",
     "not enough space",
     "if you know your party",
-    "the number you dialed",
     "the number you're trying to reach",
     "the number you are trying to reach",
     "not in service",
     "reason for calling",
     "after the tone",
     "after the beep",
-    "at the tone",
     "voice mailbox",
+    "voicemail of",
     "voice messaging system",
     "trying to reach",
-    "is not available",
-    "cannot take your call",
-    "not available",
     "please leave",
-    "please state your name",
 }
 
 # Weaker indicators that should not trigger immediate voicemail by themselves.
+# These include the demoted ex-strong phrases a live person may say; they
+# only end the call when several independent signals stack up (>= threshold).
 VM_SCORE_PHRASES = {
     "your call",
     "as soon as possible",
@@ -169,6 +154,32 @@ VM_SCORE_PHRASES = {
     "press one",
     "press 2",
     "press two",
+    # demoted from strong — live humans say these too:
+    "you've reached",
+    "you have reached",
+    "at the tone",
+    "google voice",
+    "virtual assistant",
+    "virtual assitant",
+    "will try to connect you",
+    "thank you for calling",
+    "thanks for calling",
+    "business hours",
+    "is not available",
+    "cannot take your call",
+    "not available",
+    "i'm sorry i missed your call",
+    "im sorry i missed your call",
+    "i'll get back to you",
+    "ill get back to you",
+    "i can't get to the phone",
+    "i cant get to the phone",
+    "i can't come to the phone",
+    "i cant come to the phone",
+    "are you still there",
+    "inconvenience",
+    "sorry but",
+    "the number you dialed",
 }
 
 NUMBER_TOKEN_MAP = {
@@ -194,8 +205,11 @@ NUMBER_TOKEN_MAP = {
 }
 
 VM_SCORE_THRESHOLD = 3
-VM_DIGIT_TRIGGER_MIN_DIGITS = 3
-VM_DIGIT_TRIGGER_RATIO = 0.6
+# Spoken digit runs no longer end the call on their own — a person or an
+# IVR reciting a number is not proof of a mailbox. They add score instead.
+VM_DIGIT_TRIGGER_MIN_DIGITS = 4
+VM_DIGIT_TRIGGER_RATIO = 0.7
+VM_DIGIT_SCORE = 2
 STT_QUEUE_MAX = 180
 # TTS comes back from the API at full scale (peak = 1.0); resampling and
 # device mixing then clip inter-sample overshoots. Keep headroom instead.
@@ -845,7 +859,7 @@ class ScriptedCallHandler:
 
         digit_ratio = len(digits) / max(1, len(tokens))
         if len(digits) >= VM_DIGIT_TRIGGER_MIN_DIGITS and digit_ratio >= VM_DIGIT_TRIGGER_RATIO:
-            return f"spoken-digit-sequence:{''.join(digits[:6])}"
+            self._vm_score += VM_DIGIT_SCORE
 
         strong_hits = [phrase for phrase in VM_STRONG_PHRASES if phrase in transcript]
         weak_phrase_hits = [phrase for phrase in VM_SCORE_PHRASES if phrase in transcript]

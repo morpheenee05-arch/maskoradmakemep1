@@ -107,6 +107,11 @@ class SipPhoneClient:
         # intercept ("unusual calling activity"). SipPool.acquire parks the
         # slot while this is in the future.
         self._cooldown_until = 0.0
+        # Consecutive 603 Declines on INVITE. Random single 603s are callee-
+        # side spam screening (per-destination); a STREAK means Google is
+        # screening/throttling this account's calls at network level — then
+        # the slot rests instead of burning more numbers.
+        self._decline_streak = 0
 
         # call state (updated from the event loop; read sync from executor)
         self._state = "idle"          # idle | calling | active | ended | failed
@@ -209,6 +214,7 @@ class SipPhoneClient:
         if kind == "answered":
             self._state = "active"
             self._answered_at = time.monotonic()
+            self._decline_streak = 0
             if self._answered_ev is not None:
                 self._answered_ev.set()
             sdp = info.get("sdp")
@@ -240,6 +246,16 @@ class SipPhoneClient:
                 logger.warning(
                     f"sip {self._tag}: call FAILED by network: "
                     f"{info.get('code')} {info.get('reason')}")
+                if str(info.get("code")) == "603":
+                    self._decline_streak += 1
+                    if self._decline_streak >= 3:
+                        self._cooldown_until = time.time() + 300
+                        logger.warning(
+                            f"sip {self._tag}: {self._decline_streak} "
+                            f"consecutive 603 Declines — account is being "
+                            f"screened at network level; cooling the slot 300s")
+                else:
+                    self._decline_streak = 0
             elif was_answered:
                 # The call DID answer — a BYE (or its retransmission) ends an
                 # established dialog. Never downgrade this to a pre-answer
