@@ -626,6 +626,41 @@ async def _run_p1_workers(
                         should_stop=should_stop,
                         script_bundle=script_bundle,
                     )
+                    # Redial: a retryable outcome (voicemail / timeout /
+                    # not_answered) earns the number another attempt right
+                    # away, on the same account/slot. Stats count only the
+                    # FINAL result; intermediate recordings are dropped.
+                    redial_max = max(
+                        0, int(getattr(config, "P1_REDIAL_MAX", 1) or 0))
+                    redial_results = {
+                        r.strip() for r in str(getattr(
+                            config, "P1_REDIAL_RESULTS",
+                            "voicemail,timeout,not_answered") or "").split(",")
+                        if r.strip()
+                    }
+                    attempt = 0
+                    while (res in redial_results and attempt < redial_max
+                            and not (should_stop and should_stop())):
+                        attempt += 1
+                        delay = max(0, int(getattr(
+                            config, "P1_REDIAL_DELAY_SEC", 10) or 0))
+                        logger.info(
+                            f"p1 redial {attempt}/{redial_max} "
+                            f"{_mask_phone(phone)} after '{res}' in {delay}s")
+                        prev_rec = _take_client_recordings(gv_client)
+                        if prev_rec:
+                            from audio.call_recorder import CallRecorder
+                            CallRecorder.delete_paths(prev_rec)
+                        if delay:
+                            await asyncio.sleep(delay)
+                        if should_stop and should_stop():
+                            break
+                        res = await execute_one(
+                            gv_client, phone, script_profile,
+                            connect_timeout, ivr_timeout,
+                            should_stop=should_stop,
+                            script_bundle=script_bundle,
+                        )
                 except asyncio.CancelledError:
                     drop_recordings = True
                     res = "cancelled"

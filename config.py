@@ -197,6 +197,13 @@ GV_MAX_RESTARTS = _get_int_env("GV_MAX_RESTARTS", 5)
 GV_REVIVE_CONCURRENCY = _get_int_env("GV_REVIVE_CONCURRENCY", 1)
 # Hard wall-clock for one P1 call (connect + IVR + slack).
 P1_CALL_HARD_TIMEOUT_SEC = _get_int_env("P1_CALL_HARD_TIMEOUT_SEC", 210)
+# Redial: results that earn the number one more attempt right away, from the
+# same account/slot. P1_REDIAL_MAX=0 disables redialing entirely.
+P1_REDIAL_MAX = _get_int_env("P1_REDIAL_MAX", 1)
+P1_REDIAL_DELAY_SEC = _get_int_env("P1_REDIAL_DELAY_SEC", 10)
+P1_REDIAL_RESULTS = os.getenv(
+    "P1_REDIAL_RESULTS", "voicemail,timeout,not_answered"
+).strip()
 # How often agent watchdog scans for stuck workers / zombie p1.
 AGENT_WATCHDOG_SEC = _get_int_env("AGENT_WATCHDOG_SEC", 20)
 
