@@ -48,6 +48,29 @@ SMS_SEND_URL = (
     f"?alt=protojson&key={API_KEY}"
 )
 
+# Body shape candidates for api2thread/sendsms. The exact pblite layout is
+# not publicly documented; a live probe (/smstest) determines which one the
+# current API accepts, and SMS_BODY_VARIANT pins the winner.
+_SMS_TAIL = [None, None, None, None, None, None, []]
+_SMS_VARIANTS = ("scalar_phone_tail", "scalar_phone", "scalar_phone_att",
+                 "list_phone_tail", "list_phone", "list_phone_att",
+                 "scalar_phone_tail9")
+SMS_BODY_VARIANT = 0
+
+
+def _sms_body(variant: int, phone: str, text: str) -> list:
+    name = _SMS_VARIANTS[variant]
+    head = [None, None, None, None]
+    scalar = name.startswith("scalar")
+    dst = phone if scalar else [phone]
+    if name.endswith("_tail9"):
+        return head + [dst, text, [], list(_SMS_TAIL), None]
+    if name.endswith("_tail"):
+        return head + [dst, text, [], list(_SMS_TAIL)]
+    if name.endswith("_att"):
+        return head + [dst, text, []]
+    return head + [dst, text]
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
@@ -225,11 +248,28 @@ class VoiceAPIClient:
         on HTTP/auth failures; callers decide how loud that should be.
         """
         body = json.dumps(
-            [None, None, None, None, [phone], text, [],
-             [None, None, None, None, None, None, []]],
+            _sms_body(SMS_BODY_VARIANT, phone, text),
             separators=(",", ":"),
         )
         return self._post(SMS_SEND_URL, body)
+
+    def send_sms_probe(self, phone: str, text: str):
+        """Try every candidate body shape until one is accepted.
+
+        Returns (variant_index, response). Raises the LAST GVAuthError if
+        all shapes fail. Only the accepted shape actually sends — 400s send
+        nothing — so the recipient gets at most one message.
+        """
+        last_err = None
+        for i in range(len(_SMS_VARIANTS)):
+            body = json.dumps(
+                _sms_body(i, phone, text), separators=(",", ":"))
+            try:
+                return i, self._post(SMS_SEND_URL, body)
+            except GVAuthError as e:
+                last_err = e
+                continue
+        raise last_err or GVAuthError("all SMS body variants failed")
 
 
 # ── response parsing ─────────────────────────────────────────────────────────

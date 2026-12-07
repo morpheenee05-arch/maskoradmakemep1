@@ -219,8 +219,10 @@ async def _handle_sms_job(pool, bus, job: dict):
             proxy = proxy_for_worker(getattr(w, "worker_id", 0))
             if proxy:
                 api.session.proxies.update({"http": proxy, "https": proxy})
-            resp = await asyncio.to_thread(api.send_sms, phone, text)
-            ok, info = True, str(resp)[:300]
+            idx, resp = await asyncio.to_thread(api.send_sms_probe, phone, text)
+            from telephony.sip.gv_auth import _SMS_VARIANTS
+            ok = True
+            info = f"variant={idx}({_SMS_VARIANTS[idx]}) resp={str(resp)[:200]}"
         except Exception as e:
             err = f"{type(e).__name__}: {e}"
     await bus.publish_result({
