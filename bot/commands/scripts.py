@@ -42,6 +42,7 @@ _FIELD_CODE = {
     "2": "pressed_2",
     "n": "no_response",
     "r": "retry",
+    "s": "sms",
 }
 _FIELD_PROMPT = {
     "label": "Send the new name (emoji allowed):",
@@ -50,6 +51,12 @@ _FIELD_PROMPT = {
     "pressed_2": "Send the line for when they press <b>2</b>:",
     "no_response": "Send the line if they <b>don't answer</b>:",
     "retry": "Send the <b>retry reminder</b>:",
+    "sms": (
+        "Send the <b>SMS text</b> — it goes out after the first unanswered "
+        "attempt, before the redial (SMS must be ON in ⚙️ Settings → "
+        "P1_SMS_ENABLED). Send <code>-</code> to clear the text (no SMS "
+        "for this template):"
+    ),
 }
 _MAX_SLOT = 1200
 _MAX_LABEL = 40
@@ -175,6 +182,7 @@ def _edit_keyboard(key: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton("😶 No answer", callback_data=f"scr:ef:{key}:n"),
             InlineKeyboardButton("🔁 Retry", callback_data=f"scr:ef:{key}:r"),
         ],
+        [InlineKeyboardButton("📩 SMS text", callback_data=f"scr:ef:{key}:s")],
         [InlineKeyboardButton("◀️ Back", callback_data=f"scr:v:{key}")],
     ])
 
@@ -621,6 +629,8 @@ async def _wizard_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"Name must be 1–{_MAX_LABEL} characters.")
             return WAIT_EDIT
         text = text[:_MAX_LABEL]
+    elif field == "sms" and text == "-":
+        text = ""
     else:
         err = _too_long(text)
         if err:

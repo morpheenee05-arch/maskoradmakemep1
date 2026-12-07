@@ -177,6 +177,59 @@ async def _handle_logs_job(bus, job: dict):
     logger.info(f"[job {job_id}] logs tail sent ({note or err})")
 
 
+async def _handle_sms_job(pool, bus, job: dict):
+    """Test/probe: send one SMS from an authenticated account (/smstest).
+
+    Walks the exact campaign SMS path: CDP cookie harvest → VoiceAPIClient
+    (SAPISIDHASH) → api2thread/sendsms, via the worker's proxy if set.
+    """
+    from telephony.sip.cookies import harvest_google_cookies
+    from telephony.sip.gv_auth import VoiceAPIClient
+    from telephony.sip.proxy_config import proxy_for_worker
+
+    job_id = job.get("job_id")
+    params = job.get("params") or {}
+    phone = str(params.get("phone") or "").strip()
+    text = str(params.get("text") or "Test message").strip()
+    ok, err, info = False, None, ""
+    if not phone:
+        err = "no phone given"
+    else:
+        try:
+            workers = [
+                w for w in getattr(pool, "workers", [])
+                if getattr(w, "driver", None) is not None
+                and getattr(w, "is_authenticated", False)
+            ]
+            wid = params.get("worker_id")
+            if wid is not None:
+                workers = [
+                    w for w in workers
+                    if getattr(w, "worker_id", None) == int(wid)
+                ]
+            if not workers:
+                raise RuntimeError("no authenticated worker on this agent")
+            w = workers[0]
+            cookies = await asyncio.to_thread(harvest_google_cookies, w.driver)
+            flat = {
+                k: (v.get("value", "") if isinstance(v, dict) else v)
+                for k, v in cookies.items()
+            }
+            api = VoiceAPIClient(flat)
+            proxy = proxy_for_worker(getattr(w, "worker_id", 0))
+            if proxy:
+                api.session.proxies.update({"http": proxy, "https": proxy})
+            resp = await asyncio.to_thread(api.send_sms, phone, text)
+            ok, info = True, str(resp)[:300]
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+    await bus.publish_result({
+        "job_id": job_id, "agent_id": config.AGENT_ID, "kind": "sms_result",
+        "ok": ok, "info": info, "error": err,
+    })
+    logger.info(f"[job {job_id}] sms test → {phone}: ok={ok} {err or info[:120]}")
+
+
 async def _handle_proxies_job(bus, job: dict):
     """Apply/report per-worker SIP proxy routing (bot /proxy command).
 
@@ -1990,6 +2043,8 @@ async def run_agent():
                         await _handle_logs_job(bus, job)
                     elif jtype == "proxies":
                         await _handle_proxies_job(bus, job)
+                    elif jtype == "send_sms":
+                        await _handle_sms_job(pool, bus, job)
                     elif jtype == "login":
                         # A pending pool re-init would respawn Chrome right on
                         # top of the sign-in we are about to run — cancel it.

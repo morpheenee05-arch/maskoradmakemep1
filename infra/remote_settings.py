@@ -44,6 +44,7 @@ SETTABLE: dict[str, tuple[str, bool, str]] = {
     "P1_REDIAL_MAX": ("int", False, "🔂"),
     "P1_REDIAL_DELAY_SEC": ("int", False, "⏳"),
     "P1_REDIAL_RESULTS": ("str", False, "📋"),
+    "P1_SMS_ENABLED": ("bool", False, "📩"),
     "SIP_STREAMS_PER_ACCOUNT": ("int", False, "📶"),
     "GV_CALL_RECORD": ("bool", False, "🎬"),
     "P1_SEND_RECORDINGS": ("bool", False, "📤"),

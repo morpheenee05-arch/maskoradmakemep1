@@ -84,7 +84,7 @@ SCRIPT_PROFILES = {
 
 DEFAULT_PROFILE = "suspicious"
 
-SCRIPT_SLOTS = ("intro", "pressed_1", "pressed_2", "no_response", "retry")
+SCRIPT_SLOTS = ("intro", "pressed_1", "pressed_2", "no_response", "retry", "sms")
 
 SLOT_LABELS = {
     "intro": "Intro",
@@ -92,6 +92,7 @@ SLOT_LABELS = {
     "pressed_2": "Pressed 2",
     "no_response": "No answer",
     "retry": "Retry",
+    "sms": "SMS text",
 }
 
 

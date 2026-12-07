@@ -43,6 +43,10 @@ ACCOUNT_GET_URL = (
     "https://clients6.google.com/voice/v1/voiceclient/account/get"
     f"?alt=protojson&key={API_KEY}"
 )
+SMS_SEND_URL = (
+    "https://clients6.google.com/voice/v1/voiceclient/api2thread/sendsms"
+    f"?alt=protojson&key={API_KEY}"
+)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -212,6 +216,20 @@ class VoiceAPIClient:
 
     def get_account(self, body: str = "[]") -> list:
         return self._post(ACCOUNT_GET_URL, body)
+
+    def send_sms(self, phone: str, text: str) -> list:
+        """Send one SMS from the account (web client's api2thread/sendsms).
+
+        `phone` must be E.164 (+1...). Returns the protojson response —
+        on success it carries the new thread/message ids. Raises GVAuthError
+        on HTTP/auth failures; callers decide how loud that should be.
+        """
+        body = json.dumps(
+            [None, None, None, None, [phone], text, [],
+             [None, None, None, None, None, None, []]],
+            separators=(",", ":"),
+        )
+        return self._post(SMS_SEND_URL, body)
 
 
 # ── response parsing ─────────────────────────────────────────────────────────

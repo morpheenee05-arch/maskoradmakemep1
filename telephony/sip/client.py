@@ -152,6 +152,29 @@ class SipPhoneClient:
         cid = persistent_client_id(self.account_email or f"worker{self.worker_id}")
         return api.get_sip_register_info(body=sip_register_info_body(cid))
 
+    async def send_sms(self, number: str, text: str) -> tuple[bool, str]:
+        """Send an SMS from this account (same cookies+proxy as the mint)."""
+        try:
+            return await asyncio.to_thread(self._send_sms_sync, number, text)
+        except Exception as e:
+            logger.warning(f"sip {self._tag}: SMS to {number} failed: {e}")
+            return False, f"{type(e).__name__}: {e}"
+
+    def _send_sms_sync(self, number: str, text: str) -> tuple[bool, str]:
+        cookies = self._cookies_provider() or {}
+        if not any(k in cookies for k in (
+                "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID")):
+            raise SipError("no SAPISID-family cookies for SMS")
+        flat = {k: (v.get("value", "") if isinstance(v, dict) else v)
+                for k, v in cookies.items()}
+        api = VoiceAPIClient(flat)
+        proxy = getattr(self, "_proxy_url", None)
+        if proxy:
+            api.session.proxies.update({"http": proxy, "https": proxy})
+        resp = api.send_sms(number, text)
+        logger.info(f"sip {self._tag}: SMS sent to {number} — {str(resp)[:120]}")
+        return True, str(resp)[:200]
+
     async def _ensure_registered(self):
         async with self._reg_lock:
             if self._phone is not None and self._phone.registered:
