@@ -133,7 +133,6 @@ def register_handlers(application: Application):
     from bot.commands.wipes import register_wipes_handlers
     from bot.commands.proxy import register_proxy_handlers
     from bot.commands.dg import register_dg_handlers
-    from bot.commands.smstest import register_smstest_handlers
 
     register_call_handlers(application)
     register_menu_handlers(application)
@@ -147,6 +146,5 @@ def register_handlers(application: Application):
     register_wipes_handlers(application)
     register_proxy_handlers(application)
     register_dg_handlers(application)
-    register_smstest_handlers(application)
 
     logger.info("All Telegram handlers registered")

@@ -550,33 +550,6 @@ async def _execute_one_body(
                         pass
 
 
-async def _maybe_send_sms(gv_client, phone: str, script_bundle, first_result: str):
-    """One SMS after a first attempt that reached no human — before redial.
-
-    Text comes from the campaign's script template (bundle "sms" slot);
-    the whole feature is gated on P1_SMS_ENABLED. SMS failures never touch
-    the call flow — logged and forgotten.
-    """
-    try:
-        if not bool(getattr(config, "P1_SMS_ENABLED", False)):
-            return
-        text = str((script_bundle or {}).get("sms") or "").strip()
-        if not text:
-            return
-        max_len = int(getattr(config, "P1_SMS_MAX_LEN", 480) or 480)
-        text = text[:max_len]
-        send = getattr(gv_client, "send_sms", None)
-        if not callable(send):
-            return
-        ok, info = await send(phone, text)
-        tag = "OK" if ok else "FAILED"
-        logger.info(f"p1 sms → {_mask_phone(phone)} after '{first_result}': {tag}")
-        if not ok:
-            logger.warning(f"p1 sms error detail: {info[:160]}")
-    except Exception as e:
-        logger.warning(f"p1 sms failed for {_mask_phone(phone)}: {e}")
-
-
 ClaimNext = Callable[[], Awaitable[Optional[str]]]
 
 
@@ -665,10 +638,6 @@ async def _run_p1_workers(
                             "voicemail,timeout,not_answered") or "").split(",")
                         if r.strip()
                     }
-                    if res in redial_results and not (
-                            should_stop and should_stop()):
-                        await _maybe_send_sms(
-                            gv_client, phone, script_bundle, res)
                     attempt = 0
                     while (res in redial_results and attempt < redial_max
                             and not (should_stop and should_stop())):

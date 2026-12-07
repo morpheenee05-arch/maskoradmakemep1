@@ -204,12 +204,6 @@ P1_REDIAL_DELAY_SEC = _get_int_env("P1_REDIAL_DELAY_SEC", 10)
 P1_REDIAL_RESULTS = os.getenv(
     "P1_REDIAL_RESULTS", "voicemail,timeout,not_answered"
 ).strip()
-# SMS after the first attempt that reached no human (before the redial).
-# Text lives in the script template (scripts → ✏️ Edit → 📩 SMS).
-P1_SMS_ENABLED = os.getenv("P1_SMS_ENABLED", "0").strip().lower() in (
-    "1", "true", "yes", "on"
-)
-P1_SMS_MAX_LEN = _get_int_env("P1_SMS_MAX_LEN", 480)
 # How often agent watchdog scans for stuck workers / zombie p1.
 AGENT_WATCHDOG_SEC = _get_int_env("AGENT_WATCHDOG_SEC", 20)
 

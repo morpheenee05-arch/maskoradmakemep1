@@ -188,7 +188,6 @@ async def add_custom(
     pressed_2: str,
     no_response: str,
     retry: str,
-    sms: str = "",
     key: Optional[str] = None,
 ) -> Optional[str]:
     async with _lock:
@@ -205,7 +204,6 @@ async def add_custom(
             "pressed_2": pressed_2.strip(),
             "no_response": no_response.strip(),
             "retry": retry.strip(),
-            "sms": sms.strip(),
         }
         await _save(store)
     logger.info(f"Added script template {new_key}")
